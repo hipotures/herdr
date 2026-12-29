@@ -38,8 +38,17 @@ pub(crate) enum Operation {
     Stage {
         part: FilePart,
         directory: Option<String>,
+        // Missing on older clients, which expect no-clobber and Saved/error only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conflict: Option<Conflict>,
     },
     Cancel(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum Conflict {
+    Ask,
+    Replace(Stamp),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -54,13 +63,14 @@ pub(crate) enum Reply {
     Checked,
     Part(FilePart),
     Saved(Option<String>),
+    Exists(Stamp),
     Cancelled,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Stamp {
     pub size: u64,
-    modified: Option<SystemTime>,
+    pub modified: Option<SystemTime>,
     identity: (u64, u64, i64, i64),
 }
 
@@ -281,13 +291,40 @@ impl Service {
                 transfer,
                 index,
             } => self.read(selection, transfer, index).map(Reply::Part),
-            Operation::Stage { part, directory } => {
+            Operation::Stage {
+                part,
+                directory,
+                conflict,
+            } => {
                 if directory.as_ref().is_some_and(|d| !safe_path(d)) {
                     return Err(io::Error::other("Invalid destination"));
                 }
+                let directory = directory.as_deref().map(Path::new);
+                let mut replace = None;
+                if let Some(policy) = conflict {
+                    let dir = directory.ok_or_else(|| io::Error::other("Missing destination"))?;
+                    part.validate().map_err(io::Error::other)?;
+                    match policy {
+                        Conflict::Ask if part.index == 0 => {
+                            // Stop after at most one chunk, before reserving any space.
+                            match dir.join(&part.name).symlink_metadata() {
+                                Ok(info) if info.is_file() => {
+                                    return Ok(Reply::Exists(Stamp::new(&info)))
+                                }
+                                Ok(_) => {
+                                    return Err(io::Error::other("Target is not a regular file"))
+                                }
+                                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        Conflict::Ask => {}
+                        Conflict::Replace(stamp) => replace = Some(stamp),
+                    }
+                }
                 let dest = self
                     .receiver
-                    .stage(&part, directory.as_deref().map(Path::new))
+                    .stage(&part, directory, replace)
                     .map_err(io::Error::other)?;
                 self.receiving = dest.is_none().then_some(part.transfer_id);
                 Ok(Reply::Saved(

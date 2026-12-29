@@ -10,7 +10,7 @@ use std::{
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use sha2::{Digest, Sha256};
 
-use super::{FilePart, CHUNK_BYTES};
+use super::{browser::Stamp, FilePart, CHUNK_BYTES};
 
 pub(crate) const MAX_FILES: usize = 512;
 const MAX_TOTAL: u64 = 1 << 30;
@@ -32,6 +32,7 @@ struct Incoming {
     file: File,
     digest: Sha256,
     direct: bool,
+    replace: Option<Stamp>,
 }
 
 impl Drop for Incoming {
@@ -53,6 +54,7 @@ impl Receiver {
         &mut self,
         part: &FilePart,
         directory: Option<&Path>,
+        replace: Option<Stamp>,
     ) -> Result<Option<PathBuf>, String> {
         self.receive_inner(
             part,
@@ -61,6 +63,7 @@ impl Receiver {
                 None => crate::platform::file_receive_root(),
             },
             directory,
+            replace,
         )
     }
 
@@ -69,7 +72,7 @@ impl Receiver {
         part: &FilePart,
         root: impl FnOnce() -> io::Result<PathBuf>,
     ) -> Result<Option<PathBuf>, String> {
-        self.receive_inner(part, root, None)
+        self.receive_inner(part, root, None, None)
     }
 
     fn receive_inner(
@@ -77,6 +80,7 @@ impl Receiver {
         part: &FilePart,
         root: impl FnOnce() -> io::Result<PathBuf>,
         directory: Option<&Path>,
+        replace: Option<Stamp>,
     ) -> Result<Option<PathBuf>, String> {
         // Taking ownership first ensures every error discards a partial transfer.
         let current = self.current.take();
@@ -84,11 +88,16 @@ impl Receiver {
         let mut incoming = if part.index == 0 {
             drop(current);
             let root = root().map_err(|err| err.to_string())?;
-            Incoming::start(&root, part, directory.is_some()).map_err(|err| err.to_string())?
+            if replace.is_some() && directory.is_none() {
+                return Err("Cannot overwrite cached files".into());
+            }
+            Incoming::start(&root, part, directory.is_some(), replace.clone())
+                .map_err(|err| err.to_string())?
         } else {
             current.ok_or("file transfer must start at index 0")?
         };
         if incoming.direct != directory.is_some()
+            || incoming.replace != replace
             || directory.is_some_and(|path| Some(path) != incoming.dir.parent())
             || part.transfer_id != incoming.id
             || part.source_pane_id != incoming.source_pane_id
@@ -122,15 +131,30 @@ impl Receiver {
             return Err("incomplete file or SHA-256 mismatch".into());
         }
 
-        // Publish only verified files, without overwriting an existing name.
         let dest = directory.unwrap_or(&incoming.dir).join(&incoming.name);
-        fs::hard_link(incoming.dir.join(PARTIAL), &dest).map_err(|err| err.to_string())?;
+        let temp = incoming.dir.join(PARTIAL);
+        if let Some(approved) = &incoming.replace {
+            // Publish a verified sibling by rename. Never truncate the old file
+            // or follow a destination link while waiting for the user's answer.
+            let info = dest.symlink_metadata().map_err(|err| err.to_string())?;
+            if !info.is_file() || &Stamp::new(&info) != approved {
+                return Err("Destination changed. Refresh and try again.".into());
+            }
+            fs::rename(temp, &dest).map_err(|err| err.to_string())?;
+        } else {
+            fs::hard_link(temp, &dest).map_err(|err| err.to_string())?;
+        };
         Ok(Some(dest))
     }
 }
 
 impl Incoming {
-    fn start(root: &Path, part: &FilePart, direct: bool) -> io::Result<Self> {
+    fn start(
+        root: &Path,
+        part: &FilePart,
+        direct: bool,
+        replace: Option<Stamp>,
+    ) -> io::Result<Self> {
         // Serialize quota reservations across local Herdr clients. The sparse
         // file counts its entire advertised size even while data is in flight.
         let _guard = if direct {
@@ -150,6 +174,7 @@ impl Incoming {
             })?;
         let incoming = Self {
             direct,
+            replace,
             id: part.transfer_id.clone(),
             source_pane_id: part.source_pane_id.clone(),
             name: part.name.clone(),

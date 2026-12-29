@@ -524,6 +524,9 @@ impl ClientShellState {
         out: &mut ClientShellInput,
     ) {
         out.repaint = true;
+        if self.file_prompt_key(key, out) {
+            return;
+        }
         if self.files.picker.is_some() {
             self.machine_picker_key(key, out);
             return;
@@ -664,6 +667,25 @@ impl ClientShellState {
         if self.files.clipboard.is_none() && !self.browsing_files() {
             if left {
                 self.focus_file_pane(out);
+            }
+            return;
+        }
+        if self
+            .files
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.prompt.is_some())
+        {
+            if left {
+                if let Some(&(_, choice)) = self
+                    .files
+                    .hits
+                    .dialog
+                    .iter()
+                    .find(|(rect, _)| contains(*rect, point))
+                {
+                    self.answer_file_prompt(choice, out);
+                }
             }
             return;
         }

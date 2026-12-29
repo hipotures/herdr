@@ -57,9 +57,13 @@ Changing directory or reloading a listing clears its marks.
 
 Identical names get receipt numbers in the menu and in Files. A larger
 number means a later arrival. These labels do not change filenames.
-A collision or failure stops the batch. Unfinished files stay marked.
-Existing files, later arrivals and unsaved items stay intact. These operations
-leave the system clipboard and the original files alone.
+F5 and F6 first confirm the selection, byte count and target. Press Enter to
+start or Esc to cancel. On a name conflict, compare both versions. Choose
+Yes to replace this file or No (default) to skip. All and None apply the
+same choice to the remaining conflicts in this batch. Abort stops the batch.
+Skipped and unfinished files stay marked. A failed transfer stops the batch.
+The destination must run an updated Herdr for conflict handling. Older
+servers refuse to replace files. These operations leave the system clipboard alone.
 
 Local starts expanded and saved SSH machines start collapsed. The desktop
 client remembers each row you manually expand or collapse across reattaches.

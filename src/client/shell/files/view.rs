@@ -10,9 +10,10 @@ pub(in crate::client::shell) struct Hits {
     pub(super) headers: [Rect; 2],
     pub(super) top: [usize; 2],
     pub(super) buttons: Vec<(Rect, KeyCode)>,
+    pub(super) dialog: Vec<(Rect, transfer::Choice)>,
 }
 
-fn line(buffer: &mut Buffer, rect: Rect, text: &str, style: Style) {
+pub(super) fn line(buffer: &mut Buffer, rect: Rect, text: &str, style: Style) {
     buffer.set_style(rect, style);
     put_text(buffer, rect.x, rect.y, rect.width, text, style);
 }
@@ -45,7 +46,7 @@ fn size(bytes: u64) -> String {
     }
 }
 
-fn tail(text: &str, width: u16) -> String {
+pub(super) fn tail(text: &str, width: u16) -> String {
     if display_width(text) <= width {
         return text.to_owned();
     }
@@ -62,7 +63,7 @@ fn tail(text: &str, width: u16) -> String {
     format!("…{}", &text[start..])
 }
 
-fn row(rect: Rect, n: u16) -> Rect {
+pub(super) fn row(rect: Rect, n: u16) -> Rect {
     Rect::new(rect.x, rect.y + n, rect.width, 1)
 }
 
@@ -559,6 +560,7 @@ impl ClientShellState {
             hits.buttons.push((r, key));
             x = x.saturating_add(w + 1);
         }
+        self.render_file_prompt(b, screen, &mut hits);
         hits
     }
 }

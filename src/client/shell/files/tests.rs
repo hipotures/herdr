@@ -54,6 +54,26 @@ impl Fixture {
         out
     }
 
+    fn confirm(&mut self, n: u8) -> ClientShellInput {
+        let prompt = self.key(KeyCode::F(n));
+        assert!(prompt.actions.is_empty() && prompt.requests.is_empty());
+        assert!(self
+            .state
+            .files
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.prompt.is_some()));
+        self.paint_files(90, 20);
+        self.key(KeyCode::Enter)
+    }
+
+    fn paint_files(&mut self, width: u16, height: u16) {
+        let bounds = Rect::new(0, 0, width, height);
+        self.state.files.hits = self
+            .state
+            .render_files(&mut Buffer::empty(bounds), bounds, false);
+    }
+
     fn menu(&mut self, action: ClientContextMenuAction) -> ClientShellInput {
         self.state.open_pane_context_menu("pane_1".into(), 10, 3);
         let Some(ClientShellOverlay::ContextMenu(m)) = &mut self.state.overlay else {
@@ -245,13 +265,19 @@ fn f5_never_overwrites_or_prunes_destination_and_late_reply_is_ignored() {
     fs::write(f.root.join("in/report.md"), b"new").unwrap();
     fs::write(f.root.join("out/report.md"), b"existing").unwrap();
     f.open();
-    let request = f.key(KeyCode::F(5)).actions.pop().unwrap();
+    let request = f.confirm(5).actions.pop().unwrap();
     let stage = f.respond(request).actions.pop().unwrap();
     assert!(f.respond(stage).requests.is_empty());
-    assert!(!f.state.files.message.is_empty());
+    assert!(f
+        .state
+        .files
+        .transfer
+        .as_ref()
+        .is_some_and(|t| t.prompt.is_some()));
+    f.key(KeyCode::Esc);
     assert_eq!(fs::read(f.root.join("out/report.md")).unwrap(), b"existing");
     assert_eq!(fs::read_dir(f.root.join("out")).unwrap().count(), 1);
-    let request = f.key(KeyCode::F(5)).actions.pop().unwrap();
+    let request = f.confirm(5).actions.pop().unwrap();
     f.key(KeyCode::Esc);
     let late = f.respond(request);
     assert!(late.requests.is_empty() && late.actions.is_empty());
@@ -345,7 +371,7 @@ fn modified_part_never_appears_in_destination() {
     let mut f = Fixture::new();
     fs::write(f.root.join("in/empty"), b"").unwrap();
     f.open();
-    let request = f.key(KeyCode::F(5)).actions.pop().unwrap();
+    let request = f.confirm(5).actions.pop().unwrap();
     let mut stage = f.respond(request).actions.pop().unwrap();
     let ClientShellAction::FileRequest { request, .. } = &mut stage else {
         panic!("stage")
@@ -628,7 +654,7 @@ fn fixed_directory_copy_finishes_in_background_but_paste_cannot_follow_focus() {
     fs::write(f.root.join("in/one.md"), b"one").unwrap();
     f.open();
     f.remember();
-    let read = f.key(KeyCode::F(5)).actions.pop().unwrap();
+    let read = f.confirm(5).actions.pop().unwrap();
     assert!(f.state.activate_endpoint_projection(&f.remote));
     let stage = f.respond(read).actions.pop().unwrap();
     let listing = f.respond(stage).actions.pop().unwrap();
@@ -704,6 +730,9 @@ impl Fixture {
         assert!(out.requests.is_empty());
         for _ in 0..50 {
             let Some(action) = actions.pop_front() else {
+                if self.state.files.transfer.is_some() {
+                    self.paint_files(90, 20);
+                }
                 return;
             };
             let next = self.respond(action);
@@ -724,7 +753,7 @@ fn marked_move_freezes_the_selection_and_never_uses_terminal_input() {
     f.key(KeyCode::Insert);
     assert_eq!(f.state.files.queue_cursor, 1);
     f.key(KeyCode::Insert);
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     assert_eq!(out.actions.len(), 1);
     f.receive("later.md", b"later");
     assert_eq!(f.state.received.count(), 3);
@@ -756,7 +785,7 @@ fn marked_move_preserves_collisions_and_leaves_unconfirmed_entries_marked() {
     f.key(KeyCode::Tab);
     f.key(KeyCode::F(2));
     f.key(KeyCode::Char('+'));
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     f.complete_files(out);
     assert_eq!(fs::read(f.root.join("in/a.md")).unwrap(), b"new");
     assert_eq!(fs::read(f.root.join("in/b.md")).unwrap(), b"existing");
@@ -775,13 +804,13 @@ fn move_cancel_and_changed_source_keep_queue_and_no_destination() {
     let source = f.receive("a.md", b"original");
     f.key(KeyCode::Tab);
     f.key(KeyCode::F(2));
-    let late = f.key(KeyCode::F(6)).actions.pop().unwrap();
+    let late = f.confirm(6).actions.pop().unwrap();
     let cancel = f.key(KeyCode::Esc);
     f.complete_files(cancel);
     assert!(f.respond(late).actions.is_empty());
     assert_eq!(f.state.received.count(), 1);
     fs::write(source, b"replacement").unwrap();
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     f.complete_files(out);
     assert_eq!(f.state.received.count(), 1);
     assert!(!f.root.join("in/a.md").exists());
@@ -796,19 +825,21 @@ fn clipboard_panel_copy_keeps_entry_move_consumes_only_confirmed_selection() {
     f.key(KeyCode::F(2));
     assert!(f.state.files.queue_active());
     f.key(KeyCode::Down);
-    let out = f.key(KeyCode::F(5));
+    let out = f.confirm(5);
     f.complete_files(out);
     assert_eq!(f.state.received.count(), 2);
     assert_eq!(fs::read(f.root.join("out/b.md")).unwrap(), b"second");
     assert!(!f.root.join("out/a.md").exists());
     // An existing destination is not overwritten or acknowledged as a move.
     fs::write(f.root.join("out/b.md"), b"keep").unwrap();
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     f.complete_files(out);
+    let skipped = f.key(KeyCode::Enter);
+    f.complete_files(skipped);
     assert_eq!(fs::read(f.root.join("out/b.md")).unwrap(), b"keep");
     assert_eq!(f.state.received.count(), 2);
     f.key(KeyCode::Home);
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     assert_eq!(f.state.received.count(), 2);
     f.complete_files(out);
     assert!(f.state.files.message.starts_with("Moved to "));
@@ -836,7 +867,7 @@ fn both_machines_can_copy_into_clipboard_and_paste_the_private_copy() {
         f.key(KeyCode::F(2));
         assert_eq!(f.state.files.queue_side, Some(1 ^ source));
         f.key(KeyCode::Tab);
-        let out = f.key(KeyCode::F(5));
+        let out = f.confirm(5);
         f.complete_files(out);
         assert!(f.state.take_received_copy().is_none());
         assert_eq!(f.state.received.count(), 1);
@@ -847,7 +878,7 @@ fn both_machines_can_copy_into_clipboard_and_paste_the_private_copy() {
         assert!(f.state.files.queue_side.is_none());
         f.key(KeyCode::Tab);
         f.key(KeyCode::F(2));
-        let out = f.key(KeyCode::F(6));
+        let out = f.confirm(6);
         f.complete_files(out);
         let dest = f.root.join(["out", "in"][source]).join("source file.md");
         assert_eq!(fs::read(dest).unwrap(), b"original");
@@ -927,7 +958,7 @@ fn queue_copy_keeps_notification_timers_and_tracks_selection_on_expiry() {
         .finish_received_copy(crate::client::received_files::FileOutcome::Copied, now);
     f.key(KeyCode::F(2));
     f.key(KeyCode::Down);
-    let out = f.key(KeyCode::F(5));
+    let out = f.confirm(5);
     f.complete_files(out);
     assert!(f.state.tick_received(now + Duration::from_secs(61)));
     assert_eq!(f.state.received.count(), 2);
@@ -935,7 +966,7 @@ fn queue_copy_keeps_notification_timers_and_tracks_selection_on_expiry() {
     assert!(!f.state.received.has_source(&f.remote));
     assert_eq!(f.state.received.file_row(1).unwrap().0, "b.md");
     f.key(KeyCode::Up);
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     f.complete_files(out);
     assert_eq!(fs::read(f.root.join("out/a.md")).unwrap(), b"one");
     assert_eq!(f.state.received.count(), 1);
@@ -973,7 +1004,7 @@ fn delete_in_files_forgets_only_the_selected_version_and_never_touches_disk() {
     let out = f.state.handle_raw_events(vec![click(button.x, button.y)]);
     assert!(out.requests.is_empty() && out.actions.is_empty());
     assert_eq!(f.state.received.count(), 1);
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     f.complete_files(out);
     assert_eq!(fs::read(f.root.join("out/report.md")).unwrap(), b"three");
     assert_eq!(f.state.received.count(), 0);
@@ -1026,7 +1057,7 @@ fn right_click_and_insert_pick_nonadjacent_versions_for_copy_and_delete() {
             f.state.config.palette.yellow
         );
     }
-    let out = f.key(KeyCode::F(5));
+    let out = f.confirm(5);
     f.complete_files(out);
     assert_eq!(f.state.received.count(), 3);
     assert!(f.state.files.queue_marks.is_empty());
@@ -1070,7 +1101,7 @@ fn folder_batch_can_go_to_another_folder_or_the_desktop_queue() {
         f.key(KeyCode::Insert);
         assert_eq!(f.state.files.panels[0].marks, BTreeSet::from([1, 3]));
         assert!(f.key(KeyCode::F(8)).actions.is_empty());
-        let out = f.key(KeyCode::F(5));
+        let out = f.confirm(5);
         f.complete_files(out);
         assert!(f.state.files.panels[0].marks.is_empty());
         if to_queue {
@@ -1102,7 +1133,7 @@ fn marked_versions_follow_rotation_and_new_arrivals_never_join_a_move() {
     f.key(KeyCode::Insert);
     f.receive("v10", b"new");
     assert_eq!(f.state.files.queue_marks, BTreeSet::from([0, 8]));
-    let out = f.key(KeyCode::F(6));
+    let out = f.confirm(6);
     f.receive("v11", b"newer");
     f.complete_files(out);
     for name in ["v1", "v9"] {
@@ -1120,4 +1151,122 @@ fn marked_versions_follow_rotation_and_new_arrivals_never_join_a_move() {
             .0,
         "v11"
     );
+}
+
+#[test]
+fn confirmation_can_wait_or_cancel_without_traffic_and_obeys_pane_bounds() {
+    let mut f = Fixture::new();
+    fs::write(f.root.join("in/one"), b"1").unwrap();
+    fs::write(f.root.join("out/one"), b"saved").unwrap();
+    f.open();
+    assert!(f.key(KeyCode::F(5)).actions.is_empty());
+    assert!(!f
+        .state
+        .tick_files(Instant::now() + Duration::from_secs(999)));
+    f.paint_files(30, 6);
+    assert!(f.key(KeyCode::Enter).actions.is_empty());
+    assert!(f.key(KeyCode::Char('y')).actions.is_empty());
+    assert!(f.key(KeyCode::Esc).actions.is_empty());
+    assert!(f.state.files.transfer.is_none());
+    assert!(f.key(KeyCode::F(5)).actions.is_empty());
+    for prompt in [0, 1] {
+        for width in 20..=92 {
+            let bounds = Rect::new(4, 2, width, 15);
+            let mut b = Buffer::empty(bounds);
+            let hits = f.state.render_files(&mut b, bounds, false);
+            assert!(hits
+                .dialog
+                .iter()
+                .all(|(r, _)| r.intersection(bounds) == *r));
+            f.state.files.hits = hits;
+        }
+        let (r, _) = f.state.files.hits.dialog[prompt];
+        let mut out = ClientShellInput::default();
+        f.state.files_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: r.x,
+                row: r.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut out,
+        );
+        f.complete_files(out);
+    }
+    assert!(f.state.files.transfer.is_none());
+    assert_eq!(fs::read(f.root.join("out/one")).unwrap(), b"saved");
+}
+
+#[test]
+fn overwrite_all_and_skip_all_only_apply_to_conflicts_in_this_move() {
+    for replace in [true, false] {
+        let mut f = Fixture::new();
+        f.open();
+        for name in ["a", "b", "c"] {
+            f.receive(name, b"new contents");
+            if name != "b" {
+                fs::write(f.root.join("out").join(name), b"original").unwrap();
+            }
+        }
+        f.key(KeyCode::F(2));
+        f.key(KeyCode::Char('+'));
+        let out = f.confirm(6);
+        f.complete_files(out);
+        assert_eq!(f.state.received.count(), 3);
+        assert!(!f.state.tick_files(Instant::now() + Duration::from_secs(90)));
+        let out = f.key(KeyCode::Char(if replace { 'a' } else { 's' }));
+        f.complete_files(out);
+        assert!(f.state.files.transfer.is_none());
+        assert_eq!(f.state.received.count(), if replace { 0 } else { 2 });
+        assert_eq!(f.state.files.queue_marks.len(), f.state.received.count());
+        for name in ["a", "b", "c"] {
+            let expected: &[u8] = if name == "b" || replace {
+                b"new contents"
+            } else {
+                b"original"
+            };
+            assert_eq!(fs::read(f.root.join("out").join(name)).unwrap(), expected);
+        }
+        f.receive("b", b"again");
+        f.key(KeyCode::Char('-'));
+        f.key(KeyCode::End);
+        let out = f.confirm(5);
+        f.complete_files(out);
+        assert!(f
+            .state
+            .files
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.prompt.is_some()));
+        assert_eq!(fs::read(f.root.join("out/b")).unwrap(), b"new contents");
+    }
+}
+
+#[test]
+fn only_approved_unchanged_target_can_be_replaced_after_verified_multi_chunk_move() {
+    for change in [false, true] {
+        let mut f = Fixture::new();
+        f.open();
+        let data = vec![7; CHUNK_BYTES + 10];
+        f.receive("large", &data);
+        let target = f.root.join("out/large");
+        fs::write(&target, b"v1").unwrap();
+        f.key(KeyCode::F(2));
+        let out = f.confirm(6);
+        f.complete_files(out);
+        let read = f.key(KeyCode::Char('y')).actions.pop().unwrap();
+        let first = f.respond(read).actions.pop().unwrap();
+        let rest = f.respond(first);
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        if change {
+            fs::write(&target, b"v2-changed").unwrap();
+        }
+        f.complete_files(rest);
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            if change { b"v2-changed".to_vec() } else { data }
+        );
+        assert_eq!(fs::read_dir(f.root.join("out")).unwrap().count(), 1);
+        assert_eq!(f.state.received.count(), usize::from(change));
+    }
 }

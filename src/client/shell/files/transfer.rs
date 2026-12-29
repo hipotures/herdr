@@ -1,6 +1,12 @@
 //! One chunk in flight. Replies cannot select another endpoint, path or pane.
 use super::*;
-use crate::file_transfer::CHUNK_BYTES;
+use crate::file_transfer::{
+    browser::{Conflict, Stamp},
+    CHUNK_BYTES,
+};
+
+mod prompt;
+pub(super) use prompt::Choice;
 
 pub(super) struct Transfer {
     item: Item,
@@ -10,7 +16,9 @@ pub(super) struct Transfer {
     transfer: String,
     index: u32,
     phase: Phase,
-    pending: Pending,
+    pending: Option<Pending>,
+    pub(super) prompt: Option<prompt::Prompt>,
+    replace: Option<Stamp>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +41,8 @@ struct Batch {
     source: usize,
     remaining: VecDeque<Item>,
     total: usize,
+    skipped: usize,
+    policy: Option<Choice>,
 }
 
 #[derive(PartialEq)]
@@ -45,6 +55,9 @@ enum Phase {
 
 impl Transfer {
     pub(super) fn progress(&self) -> String {
+        if self.prompt.is_some() {
+            return "← → select   Enter confirm   Esc cancel".into();
+        }
         let size = self.item.selection.stamp.size;
         let done = u64::from(self.index) * CHUNK_BYTES as u64;
         let prefix = if self.batch.total > 1 {
@@ -83,14 +96,19 @@ impl Transfer {
                     return Err("File response does not match the selected file".into());
                 }
                 self.phase = Phase::Write;
-                self.pending = files.request(
+                self.pending = Some(files.request(
                     &self.destination,
                     Operation::Stage {
                         part,
                         directory: self.directory.clone(),
+                        conflict: self.directory.as_ref().map(|_| {
+                            self.replace
+                                .clone()
+                                .map_or(Conflict::Ask, Conflict::Replace)
+                        }),
                     },
                     out,
-                );
+                ));
             }
             (Phase::Write, Reply::Saved(Some(path))) if last => {
                 if !safe_path(&path)
@@ -113,7 +131,7 @@ impl Transfer {
                     .0
                     .to_owned();
                 self.phase = Phase::Inspect(path);
-                self.pending = files.request(
+                self.pending = Some(files.request(
                     &self.destination,
                     Operation::List {
                         path: Some(parent),
@@ -121,7 +139,7 @@ impl Transfer {
                         hidden: false,
                     },
                     out,
-                );
+                ));
             }
             (Phase::Inspect(path), Reply::Listed(listing)) => {
                 let stamp = listing
@@ -137,7 +155,7 @@ impl Transfer {
             (Phase::Write, Reply::Saved(None)) if !last => {
                 self.index += 1;
                 self.phase = Phase::Read;
-                self.pending = files.request(
+                self.pending = Some(files.request(
                     &self.item.machine,
                     Operation::Read {
                         selection: selection.clone(),
@@ -145,7 +163,7 @@ impl Transfer {
                         index: self.index,
                     },
                     out,
-                );
+                ));
             }
             _ => return Err("Unexpected file response".into()),
         }
@@ -179,6 +197,10 @@ impl Files {
 
     pub(super) fn cancel(&mut self, out: &mut ClientShellInput) {
         if let Some(t) = self.transfer.take() {
+            if t.prompt.as_ref().is_some_and(|p| p.existing.is_none()) {
+                self.message = "Cancelled".into();
+                return;
+            }
             for machine in [&t.item.machine, &t.destination] {
                 self.request(machine, Operation::Cancel(t.transfer.clone()), out);
             }
@@ -212,6 +234,8 @@ impl Files {
                 source: self.active,
                 remaining: items,
                 total,
+                skipped: 0,
+                policy: None,
             },
             out,
         );
@@ -226,31 +250,44 @@ impl Files {
         batch: Batch,
         out: &mut ClientShellInput,
     ) {
-        let transfer = crate::client::endpoint::ProfileId::generate().to_string();
-        let selection = item.selection.clone();
-        let (phase, op) = if batch.purpose == Purpose::Path && item.machine == destination {
-            (Phase::Check, Operation::Check(selection))
-        } else {
-            (
-                Phase::Read,
-                Operation::Read {
-                    selection,
-                    transfer: transfer.clone(),
-                    index: 0,
-                },
-            )
-        };
-        let pending = self.request(&item.machine, op, out);
-        self.transfer = Some(Transfer {
+        let confirm = batch.purpose != Purpose::Path && batch.remaining.len() + 1 == batch.total;
+        let mut t = Transfer {
             item,
             destination,
             directory,
-            transfer,
-            index: 0,
-            phase,
-            pending,
             batch,
-        });
+            transfer: crate::client::endpoint::ProfileId::generate().to_string(),
+            index: 0,
+            phase: Phase::Read,
+            pending: None,
+            prompt: None,
+            replace: None,
+        };
+        if confirm {
+            t.prompt = Some(prompt::Prompt::confirm(&t));
+            self.hits.dialog.clear();
+        } else {
+            t.start(self, out);
+        }
+        self.transfer = Some(t);
+    }
+}
+
+impl Transfer {
+    fn start(&mut self, files: &mut Files, out: &mut ClientShellInput) {
+        let selection = self.item.selection.clone();
+        let op = if self.batch.purpose == Purpose::Path && self.item.machine == self.destination {
+            self.phase = Phase::Check;
+            Operation::Check(selection)
+        } else {
+            self.phase = Phase::Read;
+            Operation::Read {
+                selection,
+                transfer: self.transfer.clone(),
+                index: 0,
+            }
+        };
+        self.pending = Some(files.request(&self.item.machine, op, out));
     }
 }
 
@@ -355,7 +392,8 @@ impl ClientShellState {
             .files
             .transfer
             .as_ref()
-            .is_some_and(|t| t.pending.id == id)
+            .and_then(|t| t.pending.as_ref())
+            .is_some_and(|p| p.id == id)
         {
             self.files.transfer = None;
             self.files.message = clean(error);
@@ -379,7 +417,10 @@ impl ClientShellState {
         let mut repaint = false;
         for i in 0..3 {
             let pending = if i == 2 {
-                self.files.transfer.as_ref().map(|t| &t.pending)
+                self.files
+                    .transfer
+                    .as_ref()
+                    .and_then(|t| t.pending.as_ref())
             } else {
                 self.files.panels[i].pending.as_ref()
             };
@@ -413,7 +454,7 @@ impl ClientShellState {
         out
     }
 
-    fn complete_batch_item(&mut self, mut t: Transfer, path: String, out: &mut ClientShellInput) {
+    fn complete_batch_item(&mut self, t: Transfer, path: String, out: &mut ClientShellInput) {
         // Only a validated acknowledgement changes selection or consumes an entry.
         let source = t.batch.source;
         match t.batch.purpose {
@@ -426,14 +467,20 @@ impl ClientShellState {
                 }
             }
             Purpose::ToQueue | Purpose::Folder => {
-                // Both the marks and the frozen batch are in listing order.
-                self.files.panels[source].marks.pop_first();
+                let panel = &mut self.files.panels[source];
+                if let Some(i) = panel.listing.as_ref().and_then(|l| {
+                    l.entries
+                        .iter()
+                        .position(|e| e.key.name == t.item.selection.name())
+                }) {
+                    panel.marks.remove(&(i + 1));
+                }
                 if t.batch.purpose == Purpose::ToQueue {
                     self.remember_received_file(
-                        t.item.machine.id,
+                        t.item.machine.id.clone(),
                         None,
                         path.clone().into(),
-                        Some(t.item.selection.stamp),
+                        Some(t.item.selection.stamp.clone()),
                         false,
                         Instant::now(),
                     );
@@ -442,6 +489,10 @@ impl ClientShellState {
             }
             Purpose::Path => unreachable!("path insertion is not a Files batch"),
         }
+        self.next_batch_item(t, &path, out);
+    }
+
+    fn next_batch_item(&mut self, mut t: Transfer, path: &str, out: &mut ClientShellInput) {
         if let Some(next) = t.batch.remaining.pop_front() {
             self.files
                 .begin_item(next, t.destination, t.directory, t.batch, out);
@@ -454,18 +505,24 @@ impl ClientShellState {
         };
         let target = t.directory.as_deref().map_or("Herdr clipboard", |dir| {
             if t.batch.total == 1 {
-                &path
+                path
             } else {
                 dir
             }
         });
-        self.files.message = if t.batch.total == 1 {
+        self.files.message = if t.batch.skipped > 0 {
+            format!(
+                "{verb} {} · skipped {}",
+                t.batch.total - t.batch.skipped,
+                t.batch.skipped
+            )
+        } else if t.batch.total == 1 {
             format!("{verb} to {target}")
         } else {
             format!("{verb} {} files to {target}", t.batch.total)
         };
         if t.directory.is_some() {
-            self.files.load(source ^ 1, t.directory, out);
+            self.files.load(t.batch.source ^ 1, t.directory, out);
         }
     }
 
@@ -512,7 +569,8 @@ impl ClientShellState {
             .files
             .transfer
             .as_ref()
-            .is_some_and(|t| t.pending.accepts(id, endpoint, generation))
+            .and_then(|t| t.pending.as_ref())
+            .is_some_and(|p| p.accepts(id, endpoint, generation))
         {
             return out;
         }
@@ -524,11 +582,36 @@ impl ClientShellState {
             self.files.message = "Machine disconnected. Select the file again.".into();
             return out;
         }
+        if let Ok(Reply::Exists(stamp)) = result {
+            if t.phase == Phase::Write
+                && t.index == 0
+                && t.directory.is_some()
+                && t.replace.is_none()
+            {
+                t.pending = None;
+                t.prompt = Some(prompt::Prompt::conflict(stamp));
+                let policy = t.batch.policy;
+                self.files.transfer = Some(t);
+                self.files.hits.dialog.clear();
+                if let Some(choice) = policy {
+                    self.answer_file_prompt(choice, &mut out);
+                }
+            } else {
+                self.files.transfer = Some(t);
+                self.files.cancel(&mut out);
+                self.files.message = "Unexpected file conflict".into();
+            }
+            return out;
+        }
         match result.and_then(|r| t.advance(&mut self.files, r, &mut out)) {
             Err(error) => {
                 self.files.transfer = Some(t);
                 self.files.cancel(&mut out);
-                self.files.message = clean(&error);
+                self.files.message = if error.starts_with("File exists") {
+                    "File already exists. Refresh or update Herdr on the destination.".into()
+                } else {
+                    clean(&error)
+                };
             }
             Ok(None) => {
                 out.repaint = t.phase == Phase::Read;
