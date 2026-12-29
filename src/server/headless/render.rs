@@ -557,6 +557,12 @@ impl HeadlessServer {
             }
         }
 
+        let mut snapshots = crate::server::client_shell::SnapshotBatch::new(
+            render_targets
+                .iter()
+                .filter(|target| matches!(target.4, ClientConnectionMode::ClientShell))
+                .count(),
+        );
         let mut broken_clients: Vec<u64> = Vec::new();
         for (client_id, (cols, rows), cell_size, _is_foreground, mode) in render_targets {
             #[cfg(unix)]
@@ -624,27 +630,22 @@ impl HeadlessServer {
             };
             let mut shell_projection_revision = 0;
             if matches!(mode, ClientConnectionMode::ClientShell) {
-                let location = self
-                    .clients
-                    .get(&client_id)
-                    .and_then(|client| client.shell_location.clone());
                 let agent_view = self.app.state.agent_view_override.clone();
                 let Some(client) = self.clients.get_mut(&client_id) else {
                     continue;
                 };
-                let (mut candidate, mut completions) = client_shell_snapshot(
+                let diagnostic = if client.shell_uses_endpoint_keybindings {
+                    self.server_config_diagnostic.as_deref()
+                } else {
+                    self.server_config_diagnostic_without_keybindings.as_deref()
+                };
+                let (mut candidate, mut completions) = snapshots.for_client(
                     &self.app,
                     &self.client_shell_boot_id,
                     client.shell_projection_revision,
-                    None,
-                    location.as_ref(),
+                    diagnostic,
+                    client.shell_location.as_ref(),
                 );
-                candidate.config_diagnostic = if client.shell_uses_endpoint_keybindings {
-                    self.server_config_diagnostic.clone()
-                } else {
-                    self.server_config_diagnostic_without_keybindings.clone()
-                };
-                candidate.revision = client.shell_projection_revision;
                 if client.shell_snapshot.as_ref() != Some(&candidate)
                     || client.shell_agent_completions.as_ref() != Some(&completions)
                     || client.shell_agent_view != agent_view

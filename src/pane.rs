@@ -3865,7 +3865,6 @@ impl PaneRuntime {
         #[cfg(unix)]
         {
             let pid = self.child_pid.load(Ordering::Acquire);
-            let shell_cwd = absolute_process_cwd(pid);
             let foreground_pgid = self
                 .io
                 .foreground_process_group_id()
@@ -3876,8 +3875,9 @@ impl PaneRuntime {
             // process that chdirs elsewhere inside the same foreground group
             // must not override it. Scan other members only when the leader's
             // cwd cannot be read at all.
-            leader_cwd
-                .or_else(|| foreground_member_cwd_different_from_shell(pid, shell_cwd.as_ref()))
+            leader_cwd.or_else(|| {
+                foreground_member_cwd_different_from_shell(pid, absolute_process_cwd(pid).as_ref())
+            })
         }
 
         #[cfg(not(unix))]

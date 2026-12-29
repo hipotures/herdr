@@ -92,6 +92,9 @@ impl App {
         ws_idx: usize,
         tab_idx: Option<usize>,
     ) -> PathBuf {
+        if !matches!(self.state.new_terminal_cwd, NewTerminalCwdConfig::Follow) {
+            return self.resolve_new_terminal_cwd(None);
+        }
         let follow_cwd = tab_idx
             .and_then(|tab_idx| self.state.workspaces.get(ws_idx)?.tabs.get(tab_idx))
             .map(|tab| tab.layout.focused())

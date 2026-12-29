@@ -379,7 +379,14 @@ impl App {
             return None;
         }
         let pane = self.pane_metadata(ws_idx, pane_id)?;
-        Some(crate::api::schema::AgentInfo {
+        Some(Self::agent_info_from_pane(terminal, pane))
+    }
+
+    pub(super) fn agent_info_from_pane(
+        terminal: &crate::terminal::TerminalState,
+        pane: crate::api::schema::PaneInfo,
+    ) -> crate::api::schema::AgentInfo {
+        crate::api::schema::AgentInfo {
             terminal_id: pane.terminal_id,
             name: terminal.agent_name.clone(),
             agent: pane.agent,
@@ -403,7 +410,7 @@ impl App {
             cwd: pane.cwd,
             foreground_cwd: pane.foreground_cwd,
             revision: pane.revision,
-        })
+        }
     }
 
     fn agent_name_conflicts(

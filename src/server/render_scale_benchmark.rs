@@ -263,19 +263,18 @@ fn profile_snapshot_encoding(
             }
         }
         let started = Instant::now();
-        let (template, completions) = super::client_shell::snapshot_with_completions(
-            &pipeline.app,
-            "bench-boot",
-            1,
-            None,
-            None,
-        );
-        let construction_elapsed = started.elapsed();
+        let mut snapshots = super::client_shell::SnapshotBatch::new(client_count);
+        let mut construction_elapsed = Duration::ZERO;
         for client_index in 0..client_count {
-            let mut snapshot = template.clone();
-            snapshot.revision = client_index as u64 + 1;
-            let mut completions = completions.clone();
-            completions.revision = snapshot.revision;
+            let client_started = Instant::now();
+            let (snapshot, completions) = snapshots.for_client(
+                &pipeline.app,
+                "bench-boot",
+                client_index as u64 + 1,
+                None,
+                None,
+            );
+            construction_elapsed += client_started.elapsed();
             let companion = crate::protocol::endpoint::agent_completions_message(&completions)
                 .expect("benchmark completion projection should serialize");
             black_box(
@@ -301,7 +300,7 @@ fn profile_snapshot_encoding(
 fn print_snapshot_encoding_profiles(label: &str, build: fn(usize) -> Vec<Workspace>) {
     println!("{label} populated agent snapshots + completions + JSON framing");
     println!("       panes  clients  hidden_output  construction_us  median_us  p95_us  max_us");
-    for count in [1, 15, 118] {
+    for count in [1, 15, 50, 118] {
         for client_count in [1, 2] {
             for hidden_output in [false, true] {
                 if hidden_output && label != "background workspaces" {

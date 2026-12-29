@@ -14,17 +14,20 @@ impl App {
     }
 
     pub(crate) fn session_snapshot(&self) -> SessionSnapshot {
-        self.session_snapshot_with_pane_info(Self::pane_info)
+        self.build_session_snapshot(true)
     }
 
     pub(crate) fn session_metadata_snapshot(&self) -> SessionSnapshot {
-        self.session_snapshot_with_pane_info(Self::pane_metadata)
+        self.build_session_snapshot(false)
     }
 
-    fn session_snapshot_with_pane_info(
-        &self,
-        pane_info: fn(&Self, usize, crate::layout::PaneId) -> Option<PaneInfo>,
-    ) -> SessionSnapshot {
+    fn build_session_snapshot(&self, include_layouts_and_scroll: bool) -> SessionSnapshot {
+        let pane_info: fn(&Self, usize, crate::layout::PaneId) -> Option<PaneInfo> =
+            if include_layouts_and_scroll {
+                Self::pane_info
+            } else {
+                Self::pane_metadata
+            };
         let focused_workspace_id = self
             .state
             .active
@@ -48,8 +51,10 @@ impl App {
                 if let Some(tab) = self.tab_info(ws_idx, tab_idx) {
                     tabs.push(tab);
                 }
-                if let Some(layout) = self.pane_layout_snapshot(ws_idx, tab_idx) {
-                    layouts.push(layout);
+                if include_layouts_and_scroll {
+                    if let Some(layout) = self.pane_layout_snapshot(ws_idx, tab_idx) {
+                        layouts.push(layout);
+                    }
                 }
                 panes.extend(
                     ws.tabs[tab_idx]
@@ -60,6 +65,18 @@ impl App {
                 );
             }
         }
+
+        // Reuse the exact presentation and working directories observed for
+        // each pane. A second agent pass used to query live PTYs again.
+        let agents = panes
+            .iter()
+            .filter_map(|pane| {
+                let terminal = self.state.terminals.get(pane.terminal_id.as_str())?;
+                terminal
+                    .is_agent_terminal()
+                    .then(|| Self::agent_info_from_pane(terminal, pane.clone()))
+            })
+            .collect();
 
         SessionSnapshot {
             version: crate::build_info::version(),
@@ -72,7 +89,7 @@ impl App {
             tabs,
             panes,
             layouts,
-            agents: self.collect_agent_infos(),
+            agents,
         }
     }
 }

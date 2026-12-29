@@ -84,7 +84,6 @@ enum PtyIoDataCommand {
 enum PtyIoControlCommand {
     BeginHandoff(std_mpsc::Sender<std::io::Result<()>>),
     DuplicateForHandoff(std_mpsc::Sender<std::io::Result<RawFd>>),
-    ForegroundProcessGroup(std_mpsc::Sender<Option<u32>>),
     RollbackHandoff(std_mpsc::Sender<std::io::Result<()>>),
     ReleaseAfterCommit(std_mpsc::Sender<std::io::Result<()>>),
     Shutdown,
@@ -99,6 +98,7 @@ pub(crate) struct PtyIoActorHandle {
     controls: Arc<Mutex<SharedPtyControls>>,
     response_order: Arc<Mutex<()>>,
     input_guard: crate::platform::PtyInputGuard,
+    master: std::sync::Weak<std::fs::File>,
 }
 
 #[derive(Debug)]
@@ -305,12 +305,10 @@ impl PtyIoActorHandle {
     }
 
     pub(crate) fn foreground_process_group_id(&self) -> Option<u32> {
-        let (reply_tx, reply_rx) = std_mpsc::channel();
-        self.control_tx
-            .send(PtyIoControlCommand::ForegroundProcessGroup(reply_tx))
-            .ok()?;
-        self.wake_actor();
-        reply_rx.recv_timeout(Duration::from_secs(1)).ok()?
+        // tcgetpgrp only reads kernel state. Pin the descriptor for this syscall
+        // without keeping the PTY open for the lifetime of the handle.
+        let master = self.master.upgrade()?;
+        crate::platform::foreground_process_group_id_for_tty_fd(master.as_raw_fd())
     }
 
     pub(crate) fn rollback_handoff(&self) -> std::io::Result<()> {
@@ -407,6 +405,7 @@ impl PtyIoActor {
             controls: Arc::clone(&controls),
             response_order: Arc::clone(&response_order),
             input_guard: crate::platform::PtyInputGuard::new(&file),
+            master: Arc::downgrade(&file),
         };
 
         let mut runner = PtyIoActorRunner {
@@ -691,11 +690,6 @@ impl PtyIoActorRunner {
                         "PTY actor must be quiesced before handoff duplication",
                     ))
                 };
-                let _ = reply.send(result);
-            }
-            PtyIoControlCommand::ForegroundProcessGroup(reply) => {
-                let result =
-                    crate::platform::foreground_process_group_id_for_tty_fd(self.file.as_raw_fd());
                 let _ = reply.send(result);
             }
             PtyIoControlCommand::RollbackHandoff(reply) => {
@@ -1650,6 +1644,7 @@ mod tests {
             controls: Arc::clone(&controls),
             response_order: Arc::new(Mutex::new(())),
             input_guard: Default::default(),
+            master: Default::default(),
         };
 
         handle.resize(20, 80, 8, 16, vec![Bytes::from_static(b"old")]);
@@ -1730,6 +1725,7 @@ mod tests {
             controls,
             response_order,
             input_guard: crate::platform::PtyInputGuard::new(&runner.file),
+            master: Arc::downgrade(&runner.file),
         };
         let (changed_tx, changed_rx) = std_mpsc::channel();
         let (continue_tx, continue_rx) = std_mpsc::channel();
@@ -1800,6 +1796,7 @@ mod tests {
             controls: Arc::new(Mutex::new(SharedPtyControls::default())),
             response_order: Arc::new(Mutex::new(())),
             input_guard: Default::default(),
+            master: Default::default(),
         };
 
         let handoff = std::thread::spawn(move || handle.begin_handoff(Duration::from_secs(1)));
@@ -1861,6 +1858,18 @@ mod tests {
             .expect("queued write reaches peer before quiesce ack");
         assert_eq!(&buf, b"queued-before-ack");
         assert_eq!(runner.state, ActorState::Quiesced);
+    }
+
+    #[test]
+    fn foreground_lookup_does_not_keep_released_master_alive() {
+        let (handle, mut peer, _read_rx) = actor_with_socket_pair(false);
+        assert!(handle.master.upgrade().is_some());
+        // A socket has no foreground group. The handle can outlive the runner.
+        assert_eq!(handle.foreground_process_group_id(), None);
+        handle.release_after_commit().expect("actor released");
+        assert_eq!(peer.read(&mut [0]).expect("master closed"), 0);
+        assert!(handle.master.upgrade().is_none());
+        assert_eq!(handle.foreground_process_group_id(), None);
     }
 
     #[test]

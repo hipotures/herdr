@@ -20,41 +20,144 @@ pub(super) fn snapshot_with_completions(
     revision: u64,
     config_diagnostic: Option<&str>,
     location: Option<&crate::server::clients::ClientShellLocation>,
-) -> (
+) -> ShellProjection {
+    SnapshotBatch::new(1).for_client(app, boot_id, revision, config_diagnostic, location)
+}
+
+type ShellProjection = (
     protocol::ClientShellSnapshot,
     protocol::endpoint::EndpointAgentCompletions,
+);
+
+/// One full-render pass only. Build lazily so deferred clients never trigger
+/// metadata reads. The last client takes ownership, including the single-client case.
+pub(super) struct SnapshotBatch {
+    remaining: usize,
+    template: Option<ShellProjection>,
+}
+
+impl SnapshotBatch {
+    pub(super) fn new(client_count: usize) -> Self {
+        Self {
+            remaining: client_count,
+            template: None,
+        }
+    }
+
+    pub(super) fn for_client(
+        &mut self,
+        app: &app::App,
+        boot_id: &str,
+        revision: u64,
+        config_diagnostic: Option<&str>,
+        location: Option<&crate::server::clients::ClientShellLocation>,
+    ) -> ShellProjection {
+        self.remaining -= 1;
+        let (mut shell, mut completions) = if self.remaining == 0 {
+            self.template
+                .take()
+                .unwrap_or_else(|| shared_projection(app, boot_id))
+        } else {
+            self.template
+                .get_or_insert_with(|| shared_projection(app, boot_id))
+                .clone()
+        };
+        shell.revision = revision;
+        completions.revision = revision;
+        shell.config_diagnostic = config_diagnostic.map(str::to_owned);
+        project_location(app, &mut shell, location);
+        (shell, completions)
+    }
+}
+
+fn project_location(
+    app: &app::App,
+    snapshot: &mut protocol::ClientShellSnapshot,
+    location: Option<&crate::server::clients::ClientShellLocation>,
 ) {
+    let focused_workspace_id = location
+        .and_then(|location| location.focused_workspace_id.clone())
+        .or_else(|| snapshot.focused_workspace_id.take());
+    let focused_tab_id = location
+        .and_then(|location| location.focused_tab_id().map(str::to_owned))
+        .or_else(|| snapshot.focused_tab_id.take());
+    let focused_tab = focused_tab_id
+        .as_deref()
+        .and_then(|tab_id| app.parse_tab_id(tab_id))
+        .and_then(|(workspace, tab)| {
+            Some((
+                workspace,
+                app.state.workspaces.get(workspace)?.tabs.get(tab)?,
+            ))
+        });
+    let focused_pane_id = focused_tab
+        .and_then(|(workspace, tab)| app.public_pane_id(workspace, tab.layout.focused()))
+        .or_else(|| snapshot.focused_pane_id.take());
+    for (index, workspace) in snapshot.workspaces.iter_mut().enumerate() {
+        workspace.focused = focused_workspace_id.as_ref() == Some(&workspace.workspace_id);
+        if let Some(tab_id) =
+            location.and_then(|loc| loc.active_tab_ids.get(&workspace.workspace_id))
+        {
+            if *tab_id != workspace.active_tab_id {
+                workspace.active_tab_id.clone_from(tab_id);
+                let tab_index = app
+                    .parse_tab_id(tab_id)
+                    .and_then(|(ws, tab)| (ws == index).then_some(tab));
+                workspace.new_workspace_cwd = app
+                    .resolved_new_workspace_cwd_from_tab(index, tab_index)
+                    .display()
+                    .to_string();
+            }
+        }
+    }
+    for tab in &mut snapshot.tabs {
+        tab.focused = focused_tab_id.as_ref() == Some(&tab.tab_id);
+    }
+    for pane in &mut snapshot.panes {
+        pane.focused = focused_pane_id.as_ref() == Some(&pane.pane_id);
+    }
+    for agent in &mut snapshot.agents {
+        agent.focused = focused_pane_id.as_ref() == Some(&agent.pane_id);
+    }
+    let zoomed = focused_tab.is_some_and(|(_, tab)| tab.zoomed);
+    snapshot.tab_bar_right = app
+        .state
+        .tab_bar_right
+        .iter()
+        .filter_map(|segment| match segment {
+            crate::app::state::TabBarStatusSegment::Zoom if zoomed => {
+                Some(protocol::ClientShellTabStatusSegment {
+                    text: "ZOOM".to_owned(),
+                    accent: true,
+                })
+            }
+            crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
+                Some(protocol::ClientShellTabStatusSegment {
+                    text: text.clone(),
+                    accent: false,
+                })
+            }
+            crate::app::state::TabBarStatusSegment::Zoom
+            | crate::app::state::TabBarStatusSegment::Text(_) => None,
+        })
+        .collect();
+
+    snapshot.focused_workspace_id = focused_workspace_id;
+    snapshot.focused_tab_id = focused_tab_id;
+    snapshot.focused_pane_id = focused_pane_id;
+}
+
+fn shared_projection(app: &app::App, boot_id: &str) -> ShellProjection {
     let snapshot = app.session_metadata_snapshot();
     let completions = protocol::endpoint::EndpointAgentCompletions {
         boot_id: boot_id.to_owned(),
-        revision,
+        revision: 0,
         completions: snapshot
             .agents
             .iter()
             .filter_map(|agent| agent.completion_seq.map(|seq| (agent.pane_id.clone(), seq)))
             .collect(),
     };
-    let focused_workspace_id = location
-        .and_then(|location| location.focused_workspace_id.clone())
-        .or_else(|| snapshot.focused_workspace_id.clone());
-    let focused_tab_id = location
-        .and_then(|location| location.focused_tab_id().map(str::to_owned))
-        .or_else(|| snapshot.focused_tab_id.clone());
-    let focused_pane_id = focused_tab_id
-        .as_deref()
-        .and_then(|tab_id| app.parse_tab_id(tab_id))
-        .and_then(|(workspace_index, tab_index)| {
-            let pane_id = app
-                .state
-                .workspaces
-                .get(workspace_index)?
-                .tabs
-                .get(tab_index)?
-                .layout
-                .focused();
-            app.public_pane_id(workspace_index, pane_id)
-        })
-        .or_else(|| snapshot.focused_pane_id.clone());
     let workspaces = snapshot
         .workspaces
         .into_iter()
@@ -64,21 +167,13 @@ pub(super) fn snapshot_with_completions(
             let mut tokens = workspace.tokens.into_iter().collect::<Vec<_>>();
             tokens.sort_by(|left, right| left.0.cmp(&right.0));
             let workspace_id = workspace.workspace_id;
-            let active_tab_id = location
-                .and_then(|location| location.active_tab_ids.get(&workspace_id))
-                .cloned()
-                .unwrap_or(workspace.active_tab_id);
-            let active_tab_index =
-                app.parse_tab_id(&active_tab_id)
-                    .and_then(|(tab_workspace_index, tab_index)| {
-                        (tab_workspace_index == workspace_index).then_some(tab_index)
-                    });
+            let active_tab_id = workspace.active_tab_id;
             protocol::ClientShellWorkspace {
-                focused: focused_workspace_id.as_deref() == Some(workspace_id.as_str()),
+                focused: false,
                 workspace_id,
                 active_tab_id,
                 new_workspace_cwd: app
-                    .resolved_new_workspace_cwd_from_tab(workspace_index, active_tab_index)
+                    .resolved_new_workspace_cwd_from(workspace_index)
                     .display()
                     .to_string(),
                 number: workspace.number,
@@ -110,7 +205,7 @@ pub(super) fn snapshot_with_completions(
         .map(|(tab, state)| {
             let tab_id = tab.tab_id;
             protocol::ClientShellTab {
-                focused: focused_tab_id.as_deref() == Some(tab_id.as_str()),
+                focused: false,
                 tab_id,
                 workspace_id: tab.workspace_id,
                 number: tab.number,
@@ -126,7 +221,6 @@ pub(super) fn snapshot_with_completions(
         .into_iter()
         .map(|pane| {
             let pane_id = pane.pane_id;
-            let focused = focused_pane_id.as_deref() == Some(pane_id.as_str());
             let right_click_passthrough = app
                 .parse_pane_id(&pane_id)
                 .and_then(|(workspace_index, pane_id)| {
@@ -143,7 +237,7 @@ pub(super) fn snapshot_with_completions(
                 label: pane.label,
                 cwd: pane.cwd,
                 foreground_cwd: pane.foreground_cwd,
-                focused,
+                focused: false,
                 right_click_passthrough,
             }
         })
@@ -153,7 +247,6 @@ pub(super) fn snapshot_with_completions(
         .into_iter()
         .map(|agent| {
             let pane_id = agent.pane_id;
-            let focused = focused_pane_id.as_deref() == Some(pane_id.as_str());
             let mut state_labels = agent.state_labels.into_iter().collect::<Vec<_>>();
             state_labels.sort_by(|left, right| left.0.cmp(&right.0));
             let mut tokens = agent.tokens.into_iter().collect::<Vec<_>>();
@@ -172,7 +265,7 @@ pub(super) fn snapshot_with_completions(
                 state_change_seq: agent.state_change_seq,
                 state_labels,
                 tokens,
-                focused,
+                focused: false,
             }
         })
         .collect();
@@ -185,39 +278,6 @@ pub(super) fn snapshot_with_completions(
     let agent_order = crate::ui::agent_panel_entries_from(&app.state, &app.terminal_runtimes)
         .into_iter()
         .filter_map(|entry| app.public_pane_id(entry.ws_idx, entry.pane_id))
-        .collect();
-
-    let zoomed = focused_tab_id
-        .as_deref()
-        .and_then(|tab_id| app.parse_tab_id(tab_id))
-        .and_then(|(workspace_index, tab_index)| {
-            app.state
-                .workspaces
-                .get(workspace_index)?
-                .tabs
-                .get(tab_index)
-        })
-        .is_some_and(|tab| tab.zoomed);
-    let tab_bar_right = app
-        .state
-        .tab_bar_right
-        .iter()
-        .filter_map(|segment| match segment {
-            crate::app::state::TabBarStatusSegment::Zoom if zoomed => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: "ZOOM".to_owned(),
-                    accent: true,
-                })
-            }
-            crate::app::state::TabBarStatusSegment::Text(Some(text)) if !text.is_empty() => {
-                Some(protocol::ClientShellTabStatusSegment {
-                    text: text.clone(),
-                    accent: false,
-                })
-            }
-            crate::app::state::TabBarStatusSegment::Zoom
-            | crate::app::state::TabBarStatusSegment::Text(_) => None,
-        })
         .collect();
 
     let product_announcement = app.state.product_announcement.as_ref().map(|announcement| {
@@ -241,8 +301,8 @@ pub(super) fn snapshot_with_completions(
 
     let shell = protocol::ClientShellSnapshot {
         boot_id: boot_id.to_owned(),
-        revision,
-        config_diagnostic: config_diagnostic.map(str::to_owned),
+        revision: 0,
+        config_diagnostic: None,
         product_announcement,
         update_available: app.state.update_available.clone(),
         update_install_command: app.state.update_install_command.clone(),
@@ -251,10 +311,10 @@ pub(super) fn snapshot_with_completions(
         integration_updates_available: app.state.integration_updates_available(),
         worktree_directory: app.state.worktree_directory.to_string_lossy().into_owned(),
         release_notes,
-        focused_workspace_id,
-        focused_tab_id,
-        focused_pane_id,
-        tab_bar_right,
+        focused_workspace_id: snapshot.focused_workspace_id,
+        focused_tab_id: snapshot.focused_tab_id,
+        focused_pane_id: snapshot.focused_pane_id,
+        tab_bar_right: Vec::new(),
         tab_bar_right_separator: app.state.tab_bar_right_separator.clone(),
         agent_view_label,
         agent_order,
@@ -686,6 +746,9 @@ mod tests {
             assert!(scroll.max_offset_from_bottom >= 3);
             assert_eq!(scroll.viewport_rows, 5);
         }
+        assert!(metadata.layouts.is_empty());
+        assert_eq!(public.layouts.len(), 3);
+        public.layouts.clear();
         assert_eq!(metadata, public);
         assert!(app
             .terminal_runtimes
@@ -715,6 +778,72 @@ mod tests {
             .terminal_runtimes
             .values()
             .all(|runtime| runtime.test_scroll_metrics_reads() == 1));
+    }
+
+    #[test]
+    fn snapshot_batch_shares_observations_but_preserves_client_location() {
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = crate::app::App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            rx,
+            crate::api::EventHub::default(),
+        );
+        let mut workspace = crate::workspace::Workspace::test_new("shared");
+        workspace.test_add_tab(None);
+        workspace.active_tab = 0;
+        workspace.tabs[1].zoomed = true;
+        app.state.workspaces = vec![workspace];
+        app.state.active = Some(0);
+        app.state.ensure_test_terminals();
+        app.state.new_terminal_cwd = crate::config::NewTerminalCwdConfig::Follow;
+        app.state.tab_bar_right = vec![crate::app::state::TabBarStatusSegment::Zoom];
+        for (index, tab) in app.state.workspaces[0].tabs.iter().enumerate() {
+            let id = tab.terminal_id(tab.root_pane).unwrap();
+            let terminal = app.state.terminals.get_mut(id).unwrap();
+            terminal.cwd = format!("tab-{index}").into();
+            terminal.set_detected_state(
+                Some(crate::detect::Agent::Pi),
+                crate::detect::AgentState::Working,
+            );
+            terminal.last_agent_completion_seq = Some(4);
+        }
+        let default = snapshot(&app, "boot", 9, None, None);
+        let mut location = crate::server::clients::ClientShellLocation::from_snapshot(&default);
+        location.active_tab_ids.insert(
+            default.workspaces[0].workspace_id.clone(),
+            default.tabs[1].tab_id.clone(),
+        );
+
+        let mut batch = SnapshotBatch::new(2);
+        let (other, events) =
+            batch.for_client(&app, "boot", 7, Some("diagnostic"), Some(&location));
+        assert_eq!(other.config_diagnostic.as_deref(), Some("diagnostic"));
+        assert_eq!((other.revision, events.revision), (7, 7));
+        assert_eq!(other.focused_tab_id.as_ref(), Some(&other.tabs[1].tab_id));
+        assert_eq!(
+            other.focused_pane_id.as_ref(),
+            Some(&other.panes[1].pane_id)
+        );
+        assert!(other.tabs[1].focused && other.panes[1].focused && other.agents[1].focused);
+        assert!(!other.tabs[0].focused && !other.panes[0].focused && !other.agents[0].focused);
+        assert_eq!(other.workspaces[0].new_workspace_cwd, "tab-1");
+        assert_eq!(other.tab_bar_right[0].text, "ZOOM");
+
+        // A later observation belongs to the next pass, even for the final client.
+        for terminal in app.state.terminals.values_mut() {
+            terminal.last_agent_completion_seq = Some(5);
+        }
+        let (first, events) = batch.for_client(&app, "boot", 9, None, None);
+        assert_eq!(first, default);
+        assert_eq!(first.workspaces[0].new_workspace_cwd, "tab-0");
+        assert!(first.tab_bar_right.is_empty());
+        assert_eq!(events.revision, 9);
+        assert_eq!(events.completions.len(), 2);
+        assert!(events.completions.iter().all(|(_, seq)| *seq == 4));
+        let (_, events) = snapshot_with_completions(&app, "boot", 10, None, None);
+        assert!(events.completions.iter().all(|(_, seq)| *seq == 5));
     }
 
     #[test]
