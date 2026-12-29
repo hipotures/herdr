@@ -885,7 +885,10 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now())
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
-        let immediate_event = scheduled_activation.take();
+        let immediate_event = scheduled_activation.take().or_else(|| {
+            let path = state.shell.as_mut()?.take_received_copy()?;
+            received_files::restore(path, event_tx.clone())
+        });
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
             event
@@ -1022,17 +1025,18 @@ async fn run_client_loop(
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
             ClientLoopEvent::FileReceipt(receipt) => {
-                if let Some(message) = receipt.acknowledge(&mut write_stream) {
-                    let (width, height) = state.reported_size;
-                    let frame = state.shell.as_mut().and_then(|shell| {
-                        (!state.presentation_frozen && shell.show_clipboard_feedback(now, message))
-                            .then(|| shell.compose(width, height))
-                            .flatten()
-                    });
-                    if let Some(frame) = frame {
-                        state.present_frame(frame);
+                if let Some((source, path, copied)) = receipt.acknowledge(&mut write_stream) {
+                    if let Some(shell) = state.shell.as_mut() {
+                        shell.remember_received_file(source, path, copied, now);
                     }
+                    received_files::present_file_update(&mut state);
                 }
+            }
+            ClientLoopEvent::FileRestored(copied) => {
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.finish_received_copy(copied, now);
+                }
+                received_files::present_file_update(&mut state);
             }
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(data) => {

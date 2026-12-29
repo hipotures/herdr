@@ -640,3 +640,35 @@ fn fixed_directory_copy_finishes_in_background_but_paste_cannot_follow_focus() {
     f.key(KeyCode::Esc);
     assert!(f.state.files.owner.is_none());
 }
+
+#[test]
+fn received_queue_can_be_reached_from_clipboard_without_pasting_into_a_pane() {
+    let mut f = Fixture::new();
+    f.state
+        .set_pane_surface(crate::client::shell::tests::surface());
+    f.state.remember_received_file(
+        f.remote.clone(),
+        "/cache/received.pdf".into(),
+        false,
+        Instant::now(),
+    );
+    f.menu(ClientContextMenuAction::Clipboard);
+    f.state.compose(120, 24).unwrap();
+    let button = f
+        .state
+        .files
+        .hits
+        .buttons
+        .iter()
+        .find(|(_, key)| *key == KeyCode::Char('r'))
+        .unwrap()
+        .0;
+    let outcome = f.state.handle_raw_events(vec![click(button.x, button.y)]);
+    assert!(outcome.actions.is_empty() && outcome.requests.is_empty());
+    assert!(f.state.overlay.is_none());
+    assert!(f.state.files.history.is_empty());
+    assert_eq!(
+        f.state.take_received_copy(),
+        Some("/cache/received.pdf".into())
+    );
+}

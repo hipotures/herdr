@@ -450,6 +450,16 @@ impl ClientShellState {
         }
         self.files.message.clear();
         if let Some(current) = self.files.clipboard {
+            if key == KeyCode::Char('r') && self.received.count() > 0 {
+                let anchor = self.files.hits.area;
+                self.files.clipboard = None;
+                self.files.parent = None;
+                self.files.target = None;
+                self.files.hits = Hits::default();
+                self.overlay = None;
+                self.open_received(Rect::new(anchor.x, anchor.y, anchor.width, 1), None, false);
+                return;
+            }
             let last = self.files.history.len().saturating_sub(1);
             match key {
                 KeyCode::Up => self.files.clipboard = Some(current.saturating_sub(1)),

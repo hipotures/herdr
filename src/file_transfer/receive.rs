@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{FilePart, CHUNK_BYTES};
 
-const MAX_FILES: usize = 512;
+pub(crate) const MAX_FILES: usize = 512;
 const MAX_TOTAL: u64 = 1 << 30;
 const KEEP_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 const PARTIAL: &str = ".receiving";

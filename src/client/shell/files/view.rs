@@ -231,7 +231,21 @@ impl ClientShellState {
             let Some(inner) = panel(b, hits.area, p.accent, p.panel_bg) else {
                 return hits;
             };
-            line(b, row(inner, 0), " Clipboard   ›   Paste file path", title);
+            let header = row(inner, 0);
+            let mut label = header;
+            if self.received.count() > 0 && f.transfer.is_none() {
+                let text = format!(
+                    " r {} {} ",
+                    super::super::received::ICON,
+                    self.received.count()
+                );
+                let width = display_width(&text);
+                label.width = label.width.saturating_sub(width);
+                let button = Rect::new(label.right(), label.y, width, 1);
+                line(b, button, &text, highlight);
+                hits.buttons.push((button, KeyCode::Char('r')));
+            }
+            line(b, label, " Clipboard   ›   Paste file path", title);
             let count = inner.height - 3;
             let top = (selected + 1).saturating_sub(count as usize);
             hits.rows[0] = Rect::new(inner.x, inner.y + 1, inner.width, count);

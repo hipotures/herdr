@@ -1,7 +1,7 @@
 //! Desktop downloads are opt-in. Stream ownership follows one active transport
 //! generation. Disk I/O, digest verification and clipboard tools stay off the UI.
 
-use std::{sync::mpsc, time::Duration};
+use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 use super::endpoint::{ClientEndpointId, EndpointRegistry};
 use super::ClientLoopEvent;
@@ -133,11 +133,14 @@ fn receive_files(
 pub(super) struct Receipt {
     source: Source,
     ack: FileAck,
-    saved: Option<std::path::PathBuf>,
+    saved: Option<PathBuf>,
 }
 
 impl Receipt {
-    pub(super) fn acknowledge(self, endpoints: &mut EndpointRegistry) -> Option<String> {
+    pub(super) fn acknowledge(
+        self,
+        endpoints: &mut EndpointRegistry,
+    ) -> Option<(ClientEndpointId, PathBuf, bool)> {
         if !endpoints.accepts(&self.source.id, self.source.generation) {
             return None;
         }
@@ -150,12 +153,39 @@ impl Receipt {
         );
         // Never send the desktop path to the remote peer.
         let path = self.saved.filter(|_| self.source.active(endpoints))?;
-        Some(if self.ack.clipboard {
-            format!("Copied file · {}", path.file_name()?.to_string_lossy())
-        } else {
-            format!("Saved file · {}", path.display())
-        })
+        Some((self.source.id, path, self.ack.clipboard))
     }
+}
+
+pub(super) fn present_file_update(state: &mut super::ClientState) {
+    if !state.presentation_frozen {
+        let (width, height) = state.reported_size;
+        if let Some(frame) = state
+            .shell
+            .as_mut()
+            .and_then(|shell| shell.compose(width, height))
+        {
+            state.present_frame(frame);
+        }
+    }
+}
+
+/// Only the local, verified copy is eligible. A clipboard utility can block,
+/// so keep it off the input loop even on a second copy.
+pub(super) fn restore(
+    path: PathBuf,
+    events: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+) -> Option<ClientLoopEvent> {
+    crate::thread_spawn::spawn_named("file-clipboard", move || {
+        let copied = path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+            && crate::platform::write_clipboard_file(&path);
+        let _ = events.blocking_send(ClientLoopEvent::FileRestored(copied));
+    })
+    .err()
+    .map(|err| {
+        tracing::warn!(%err, "could not start desktop clipboard worker");
+        ClientLoopEvent::FileRestored(false)
+    })
 }
 
 #[cfg(test)]

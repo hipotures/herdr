@@ -55,6 +55,7 @@ impl ClientShellState {
                     == Some(ClientEndpointStatus::Online)
         });
         let mut render_state = render::ShellRenderState {
+            received: &self.received,
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
             active_endpoint_id: &self.active_endpoint_id,
@@ -187,8 +188,10 @@ impl ClientShellState {
             return None;
         }
         let layout = self.layout(cols, rows);
-        if self.last_tab_bar_width != Some(layout.tab_bar.width) {
-            self.last_tab_bar_width = Some(layout.tab_bar.width);
+        let mut chrome = layout;
+        let button = self.received.button(surface, &mut chrome);
+        if self.last_tab_bar_width != Some(chrome.tab_bar.width) {
+            self.last_tab_bar_width = Some(chrome.tab_bar.width);
             self.reveal_focused_tab = true;
         }
         let tab_drag_insert_index = match &self.chrome_drag {
@@ -208,10 +211,11 @@ impl ClientShellState {
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         self.hits = render::render_shell(
             &mut buffer,
-            layout,
+            chrome,
             snapshot,
             &self.config,
             render::ShellRenderState {
+                received: &self.received,
                 machine_diagnostics: &self.machine_diagnostics,
                 endpoints: &self.endpoints,
                 active_endpoint_id: &self.active_endpoint_id,
@@ -472,6 +476,17 @@ impl ClientShellState {
                 frame.cursor = None;
             }
         }
+        if let Some(area) = button.filter(|area| !mode_bar.is_some_and(|bar| bar.intersects(*area)))
+        {
+            self.received
+                .draw_button(&mut buffer, area, &self.config.palette);
+            self.hits.received_button = area;
+            let row = usize::from(area.y) * usize::from(frame.width);
+            for x in area.x..area.right() {
+                frame.cells[row + usize::from(x)] =
+                    crate::protocol::CellData::from_ratatui_cell(&buffer[(x, area.y)]);
+            }
+        }
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self
@@ -669,6 +684,11 @@ impl ClientShellState {
                 let hits = self.render_files(&mut composed, layout.pane_surface, true);
                 occlusion.cover(hits.area);
                 self.files.hits = hits;
+                None
+            } else if let ClientShellOverlay::ReceivedFiles(menu) = overlay {
+                let (area, rows) = menu.draw(&mut composed, &self.config.palette);
+                self.hits.received_rows = rows;
+                occlusion.cover(area);
                 None
             } else if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered =

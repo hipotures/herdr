@@ -51,8 +51,22 @@ desktop and replace its clipboard.
 
 Select the machine in Herdr and run `herdr file send "report.pdf"` in its
 pane. After the clipboard confirmation, press **Ctrl+V** in an application
-that accepts files. Each file can be up to 100 MiB. To paste two attachments,
-send and paste them one at a time. See the [CLI reference](docs/next/website/src/content/docs/cli-reference.mdx#send-files-to-the-desktop)
+that accepts files. Each file can be up to 100 MiB.
+
+If you miss the notification or overwrite the clipboard, click **📋** in the
+upper-right border of the focused pane (or on the tab bar if there is no
+room). The count includes all machines. Click **📋** in place of a machine’s
+green dot to choose only files from that machine, even while its row is
+collapsed. One pending file copies immediately. With several, click a name,
+then use **Ctrl+V**. The first 20 display columns identify long names, followed
+by two dots. The full file is copied from the desktop cache. The entry leaves
+the queue only after successful copying or explicit dismissal. Right-click
+the icon to open the list for a single file, then use Delete to forget it.
+This queue lasts until the desktop client exits. You can also reach it with
+prefix, F3, then r. The numbered items in **Clipboard ▶** still paste paths
+into terminals.
+
+See the [CLI reference](docs/next/website/src/content/docs/cli-reference.mdx#send-files-to-the-desktop)
 for cache locations and limits.
 
 The [optional Herdr Drop plugin](plugins/herdr-drop/README.md) provides a

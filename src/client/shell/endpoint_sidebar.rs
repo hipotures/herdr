@@ -1,3 +1,4 @@
+use super::received::ICON;
 use super::render::{display_width, put_right_text, put_text, ShellRenderState};
 use super::*;
 
@@ -78,11 +79,13 @@ pub(super) fn render_collapsed(
                 (index + 1).to_string()
             };
             let marker = if collapsed { "▸" } else { "▾" };
+            let received = receipt_available(state, endpoint, rect);
             put_text(
                 buffer,
                 rect.x,
                 rect.y,
-                rect.width.saturating_sub(1),
+                rect.width
+                    .saturating_sub(if received { display_width(ICON) } else { 1 }),
                 &format!("{marker}{label}"),
                 Style::default().fg(if endpoint.status == ClientEndpointStatus::Online {
                     palette.text
@@ -91,7 +94,9 @@ pub(super) fn render_collapsed(
                 }),
             );
             let mut status_badge = Rect::default();
-            if !endpoint.endpoint_id.is_local() {
+            if received {
+                draw_receipt(buffer, rect, endpoint, hits, palette);
+            } else if !endpoint.endpoint_id.is_local() {
                 let (glyph, _, color) = endpoint_status_presentation(endpoint.status, palette);
                 let glyph = if state.machine_diagnostics.required_for(endpoint)
                     && endpoint.status != ClientEndpointStatus::WaitingForKey
@@ -420,6 +425,7 @@ pub(super) fn render_expanded(
                 let rect = Rect::new(body.x, y, content_width, 1);
                 let collapsed = state.collapsed_endpoints.contains(&endpoint.endpoint_id);
                 let marker = if collapsed { "▸" } else { "▾" };
+                let received = receipt_available(state, endpoint, rect);
                 let status_badge = render_endpoint_row(
                     buffer,
                     rect,
@@ -428,7 +434,11 @@ pub(super) fn render_expanded(
                     collapsed && &endpoint.endpoint_id == state.active_endpoint_id,
                     state.machine_diagnostics,
                     palette,
+                    received,
                 );
+                if received {
+                    draw_receipt(buffer, rect, endpoint, hits, palette);
+                }
                 hits.machines.push(MachineHit {
                     rect,
                     status_badge,
@@ -599,6 +609,37 @@ fn active_endpoint_label<'a>(state: &'a ShellRenderState<'_>) -> &'a str {
         .map_or("Local", |endpoint| endpoint.label.as_str())
 }
 
+fn receipt_available(
+    state: &ShellRenderState<'_>,
+    endpoint: &ClientShellEndpoint,
+    rect: Rect,
+) -> bool {
+    endpoint.status == ClientEndpointStatus::Online
+        && state.received.has_source(&endpoint.endpoint_id)
+        && !state.machine_diagnostics.required_for(endpoint)
+        && rect.width > display_width(ICON)
+}
+
+fn draw_receipt(
+    buffer: &mut Buffer,
+    rect: Rect,
+    endpoint: &ClientShellEndpoint,
+    hits: &mut ShellHitMap,
+    palette: &Palette,
+) {
+    let width = display_width(ICON);
+    let button = Rect::new(rect.right() - width, rect.y, width, 1);
+    put_right_text(
+        buffer,
+        rect,
+        rect.y,
+        ICON,
+        Style::default().fg(palette.yellow),
+    );
+    hits.received_machines
+        .push((button, endpoint.endpoint_id.clone()));
+}
+
 fn render_endpoint_row(
     buffer: &mut Buffer,
     rect: Rect,
@@ -607,6 +648,7 @@ fn render_endpoint_row(
     highlighted: bool,
     auth: &super::machine_diagnostics::MachineDiagnostics,
     palette: &Palette,
+    received: bool,
 ) -> Rect {
     if highlighted {
         buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
@@ -630,7 +672,7 @@ fn render_endpoint_row(
     } else {
         format!("{glyph} {state}")
     };
-    let signal_width = display_width(&signal).min(rect.width);
+    let signal_width = display_width(if received { ICON } else { &signal }).min(rect.width);
     put_text(
         buffer,
         rect.x,
@@ -650,6 +692,9 @@ fn render_endpoint_row(
             )
             .add_modifier(Modifier::BOLD),
     );
+    if received {
+        return Rect::default();
+    }
     put_right_text(
         buffer,
         rect,

@@ -80,6 +80,7 @@ pub(crate) fn render_client_overlay(
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
         ClientShellOverlay::Files
+        | ClientShellOverlay::ReceivedFiles(_)
         | ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_) => None,
     }

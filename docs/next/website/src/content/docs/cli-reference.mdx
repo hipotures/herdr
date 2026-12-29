@@ -153,6 +153,8 @@ Run `herdr file send [--] <path>...` directly on that host. The `--machine` pref
 
 Paste the last file with **Ctrl+V** in an application that accepts files. If the clipboard is unavailable, the client displays the path of the saved copy. Each file has its own directory under `$XDG_RUNTIME_DIR/herdr-files` or, as a fallback, `/tmp/herdr-files-<euid>`. The cache holds up to 512 files or 1 GiB in total. Keep permanent copies elsewhere. New transfers clean up copies older than 24 hours.
 
+The desktop client keeps a queue of received files until it exits. Click **📋** on the focused pane’s upper border to copy a file again, even if another application has changed the clipboard. The icon moves to the tab bar when the border has no room. You can also press your prefix, F3, then r to access the queue. A **📋** in place of an online machine’s dot filters the queue to that machine. One file copies immediately. When several are waiting, click a name or use the arrow keys and Enter. Long names show the first 20 display columns followed by `..`. Only a successful copy removes the chosen entry automatically. Right-click the icon and press Delete to forget an entry without deleting the file.
+
 ## Sessions
 
 ```bash

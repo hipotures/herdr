@@ -1,0 +1,383 @@
+//! Desktop-local copies from "file send". The sender identifies a machine,
+//! not a pane. Keep the queue across focus changes and anchor it to the
+//! focused pane. No clipboard operation here ever sends a path to a PTY.
+use super::render::{display_width, panel, put_text};
+use super::*;
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use unicode_segmentation::UnicodeSegmentation;
+
+pub(super) const ICON: &str = "📋";
+const MENU_ROWS: usize = 8;
+const NAME_WIDTH: u16 = 20;
+
+#[derive(Default)]
+pub(super) struct Received {
+    entries: VecDeque<(ClientEndpointId, PathBuf)>,
+    sources: HashSet<ClientEndpointId>,
+    copying: Option<PathBuf>,
+    requested: bool,
+}
+
+// Freeze the list on open so another arrival cannot move a click target.
+#[derive(Debug)]
+pub(super) struct Picker {
+    anchor: Rect,
+    paths: Vec<PathBuf>,
+    selected: usize,
+    top: usize,
+}
+
+impl Received {
+    pub(super) fn has_source(&self, id: &ClientEndpointId) -> bool {
+        self.sources.contains(id)
+    }
+
+    fn remove(&mut self, path: &Path) {
+        self.entries.retain(|(_, file)| file != path);
+        self.sources.clear();
+        self.sources
+            .extend(self.entries.iter().map(|(id, _)| id.clone()));
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn label(&self) -> String {
+        format!(" {ICON} {} ", self.entries.len())
+    }
+
+    /// Use only a free segment of the actual border. With a long title or
+    /// a borderless pane, reserve space before computing the tab hit targets.
+    pub(super) fn button(
+        &self,
+        surface: &PaneSurfaceFrame,
+        chrome: &mut ClientShellLayout,
+    ) -> Option<Rect> {
+        if self.entries.is_empty() || surface.popup.is_some() {
+            return None;
+        }
+        let width = display_width(ICON) + 4 + self.entries.len().ilog10() as u16;
+        if let Some(pane) = surface.panes.iter().find(|p| p.focused) {
+            let outer = pane.rect;
+            let area = chrome.pane_surface;
+            let right = outer.x.saturating_add(outer.width);
+            if pane.inner_rect.y > outer.y
+                && outer.width >= width + 4
+                && right <= area.width.min(surface.frame.width)
+                && outer.y < area.height.min(surface.frame.height)
+            {
+                let x = right - width - 2;
+                let start =
+                    usize::from(outer.y) * usize::from(surface.frame.width) + usize::from(x);
+                if surface
+                    .frame
+                    .cells
+                    .get(start..start + usize::from(width))
+                    .is_some_and(|cells| cells.iter().all(|cell| cell.symbol == "─"))
+                {
+                    return Some(Rect::new(area.x + x, area.y + outer.y, width, 1));
+                }
+            }
+        }
+        let tabs = &mut chrome.tab_bar;
+        if tabs.height == 0 || tabs.width < width + MIN_TAB_WIDTH + NEW_TAB_WIDTH {
+            return None;
+        }
+        tabs.width -= width;
+        Some(Rect::new(tabs.right(), tabs.y, width, 1))
+    }
+
+    pub(super) fn draw_button(&self, buffer: &mut Buffer, area: Rect, palette: &Palette) {
+        let color = if self.copying.is_some() {
+            palette.overlay1
+        } else {
+            palette.yellow
+        };
+        put_text(
+            buffer,
+            area.x,
+            area.y,
+            area.width,
+            &self.label(),
+            Style::default()
+                .bg(palette.panel_bg)
+                .fg(color)
+                .add_modifier(Modifier::BOLD),
+        );
+    }
+}
+
+impl ClientShellState {
+    pub(crate) fn remember_received_file(
+        &mut self,
+        source: ClientEndpointId,
+        path: PathBuf,
+        copied: bool,
+        now: Instant,
+    ) {
+        let message = if copied {
+            format!("Copied file · {}", name(&path))
+        } else {
+            format!("Saved file · {}", path.display())
+        };
+        let queue = &mut self.received;
+        if queue.entries.len() >= crate::file_transfer::receive::MAX_FILES {
+            queue.entries.pop_front();
+            queue.sources = queue.entries.iter().map(|(id, _)| id.clone()).collect();
+        }
+        queue.sources.insert(source.clone());
+        queue.entries.push_back((source, path));
+        self.show_clipboard_feedback(now, message);
+    }
+
+    fn request_copy(&mut self, path: PathBuf) {
+        if self.received.copying.is_none() {
+            self.received.copying = Some(path);
+            self.received.requested = true;
+        }
+    }
+
+    pub(crate) fn take_received_copy(&mut self) -> Option<PathBuf> {
+        if !std::mem::take(&mut self.received.requested) {
+            return None;
+        }
+        self.received.copying.clone()
+    }
+
+    pub(crate) fn finish_received_copy(&mut self, copied: bool, now: Instant) {
+        let Some(path) = self.received.copying.take() else {
+            return;
+        };
+        if copied {
+            self.received.remove(&path);
+            self.show_clipboard_feedback(now, format!("Copied file · {}", name(&path)));
+        } else {
+            self.set_endpoint_error("Copy failed. Check the file or clipboard, then retry.");
+        }
+    }
+
+    pub(super) fn open_received(
+        &mut self,
+        anchor: Rect,
+        source: Option<&ClientEndpointId>,
+        force_menu: bool,
+    ) {
+        if self.received.copying.is_some() {
+            return;
+        }
+        let mut paths: Vec<_> = self
+            .received
+            .entries
+            .iter()
+            .filter(|(id, _)| source.is_none_or(|filter| filter == id))
+            .map(|(_, path)| path.clone())
+            .collect();
+        if paths.len() == 1 && !force_menu {
+            self.request_copy(paths.remove(0));
+        } else if !paths.is_empty() {
+            self.hits.received_rows.clear();
+            self.overlay = Some(ClientShellOverlay::ReceivedFiles(Picker {
+                anchor,
+                paths,
+                selected: 0,
+                top: 0,
+            }));
+        }
+    }
+
+    pub(super) fn received_key(&mut self, key: KeyCode, outcome: &mut ClientShellInput) {
+        let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay else {
+            return;
+        };
+        let last = menu.paths.len() - 1;
+        match key {
+            KeyCode::Esc => self.overlay = None,
+            KeyCode::Up => menu.selected = menu.selected.saturating_sub(1),
+            KeyCode::Down => menu.selected = (menu.selected + 1).min(last),
+            KeyCode::Home => menu.selected = 0,
+            KeyCode::End => menu.selected = last,
+            KeyCode::Enter | KeyCode::Delete => {
+                let path = menu.paths.remove(menu.selected);
+                self.overlay = None;
+                if key == KeyCode::Enter {
+                    self.request_copy(path);
+                } else {
+                    self.received.remove(&path);
+                }
+            }
+            _ => return,
+        }
+        if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
+            menu.top = menu
+                .top
+                .min(menu.selected)
+                .max((menu.selected + 1).saturating_sub(self.hits.received_rows.len().max(1)));
+        }
+        outcome.repaint = true;
+    }
+
+    pub(super) fn received_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        let point = (mouse.column, mouse.row);
+        if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Moved => {
+                    let row = self
+                        .hits
+                        .received_rows
+                        .iter()
+                        .find(|(rect, _)| contains(*rect, point));
+                    if let Some((_, index)) = row.filter(|(_, i)| *i < menu.paths.len()) {
+                        outcome.repaint |= menu.selected != *index;
+                        menu.selected = *index;
+                        menu.top = self.hits.received_rows[0].1;
+                    }
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        self.received_key(
+                            if row.is_some() {
+                                KeyCode::Enter
+                            } else {
+                                KeyCode::Esc
+                            },
+                            outcome,
+                        );
+                    }
+                }
+                MouseEventKind::Down(_) => self.received_key(KeyCode::Esc, outcome),
+                MouseEventKind::ScrollUp => self.received_key(KeyCode::Up, outcome),
+                MouseEventKind::ScrollDown => self.received_key(KeyCode::Down, outcome),
+                _ => {}
+            }
+            return true;
+        }
+        if self.received.entries.is_empty()
+            || !self.config.mouse_capture
+            || self.mode != ClientShellMode::Terminal
+            || self.overlay.is_some()
+            || self.popup_pending
+            || self.popup_terminal_id.is_some()
+            || self.chrome_drag.is_some()
+            || self.workspace_press.is_some()
+            || self.tab_press.is_some()
+            || self.pane_mouse_gesture.is_some()
+            || !matches!(
+                mouse.kind,
+                MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+            )
+            || contains(self.hits.notification_toast, point)
+        {
+            return false;
+        }
+        let force_menu = mouse.kind == MouseEventKind::Down(MouseButton::Right);
+        if contains(self.hits.received_button, point) {
+            self.open_received(self.hits.received_button, None, force_menu);
+        } else if let Some((rect, id)) = self
+            .hits
+            .received_machines
+            .iter()
+            .find(|(rect, _)| contains(*rect, point))
+            .cloned()
+        {
+            self.open_received(rect, Some(&id), force_menu);
+        } else {
+            return false;
+        }
+        outcome.repaint = true;
+        true
+    }
+}
+
+fn name(path: &Path) -> &str {
+    path.file_name().and_then(|s| s.to_str()).unwrap_or("file")
+}
+
+fn short_name(name: &str) -> String {
+    if display_width(name) <= NAME_WIDTH {
+        return name.to_owned();
+    }
+    let mut left = NAME_WIDTH;
+    let mut label = String::new();
+    for grapheme in name.graphemes(true) {
+        let Some(rest) = left.checked_sub(display_width(grapheme)) else {
+            break;
+        };
+        left = rest;
+        label.push_str(grapheme);
+    }
+    label.push_str("..");
+    label
+}
+
+impl Picker {
+    pub(super) fn draw(&self, b: &mut Buffer, palette: &Palette) -> (Rect, Vec<(Rect, usize)>) {
+        let screen = b.area;
+        let width = (NAME_WIDTH + 6).min(screen.width);
+        let height = (self.paths.len().min(MENU_ROWS) as u16 + 2).min(screen.height);
+        let x = self
+            .anchor
+            .right()
+            .saturating_sub(width)
+            .min(screen.right().saturating_sub(width));
+        let y = if self.anchor.bottom().saturating_add(height) <= screen.bottom() {
+            self.anchor.bottom()
+        } else {
+            self.anchor
+                .y
+                .saturating_sub(height)
+                .min(screen.bottom().saturating_sub(height))
+        };
+        let area = Rect::new(x, y, width, height);
+        let mut rows = Vec::new();
+        let Some(inner) = panel(b, area, palette.accent, palette.panel_bg) else {
+            return (area, rows);
+        };
+        let title = format!(" {ICON} {}/{} ", self.selected + 1, self.paths.len());
+        let base = Style::default().bg(palette.panel_bg).fg(palette.text);
+        put_text(
+            b,
+            inner.x,
+            area.y,
+            inner.width,
+            &title,
+            base.fg(palette.yellow),
+        );
+        let top = self
+            .top
+            .min(self.paths.len().saturating_sub(inner.height.into()))
+            .max((self.selected + 1).saturating_sub(usize::from(inner.height).max(1)));
+        for (row, path) in self
+            .paths
+            .iter()
+            .skip(top)
+            .take(inner.height.into())
+            .enumerate()
+        {
+            let index = row + top;
+            let rect = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+            let style = if index == self.selected {
+                base.bg(palette.accent)
+                    .fg(panel_contrast_fg(palette))
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                base
+            };
+            b.set_style(rect, style);
+            put_text(
+                b,
+                rect.x.saturating_add(1),
+                rect.y,
+                rect.width.saturating_sub(2),
+                &short_name(name(path)),
+                style,
+            );
+            rows.push((rect, index));
+        }
+        (area, rows)
+    }
+}
