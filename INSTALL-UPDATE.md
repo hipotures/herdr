@@ -68,6 +68,35 @@ servers refuse to replace files. These operations leave the system clipboard alo
 Local starts expanded and saved SSH machines start collapsed. The desktop
 client remembers each row you manually expand or collapse across reattaches.
 
+## Open GNU Midnight Commander on the desktop
+
+Right-click a pane, then choose **MC ▶**. This starts the desktop's installed
+`mc` in a separate terminal. The right panel starts at home.
+
+| Left panel | Starting directory |
+| --- | --- |
+| 📋 Herdr | Shared receipt history at `/herdr://` |
+| Desktop | Local pane directory, or desktop home when clicking a remote pane |
+| Server | Directory of the clicked remote pane, only on SSH machines |
+
+Use `Ctrl+\` for the hotlist. The server entry uses MC's shell VFS through a
+new channel on Herdr's existing OpenSSH master. If the socket is gone, the
+operation fails without starting another SSH connection. Keep
+`remote.manage_ssh_config` enabled for this option. No SSHFS mount is required.
+
+The private extfs helper exposes individual regular files up to 100 MiB.
+F5 copies in either direction. A copy into 📋 adds a receipt, including
+when you use a name that already exists. F6 out and F8 remove only the
+chosen receipt. Duplicate filenames may include a receipt number in MC
+and on export. Reopen MC to refresh a cached directory listing.
+The ordinary system clipboard stays unchanged.
+
+Herdr creates a temporary profile with attribute preservation off for
+extfs. Settings in this MC window are temporary. To specify a desktop
+terminal, set `HERDR_MC_TERMINAL` to the executable name or absolute path
+before starting the desktop client. Custom terminal programs must accept
+`-e /bin/sh SCRIPT`. The clicked shell and agent receive no keystrokes.
+
 ## Send a file over an existing connection
 
 Use an updated server and CLI on the sending machine and an updated Linux

@@ -30,6 +30,8 @@ pub(super) enum ClientLoopEvent {
     EndpointCatalog(Result<Vec<endpoint::SavedSshEndpoint>, String>),
     FileReceipt(super::received_files::Receipt),
     FileRestored(super::received_files::FileOutcome),
+    #[cfg(unix)]
+    Mc(super::mc::Message),
     ActivateEndpoint {
         endpoint_id: endpoint::ClientEndpointId,
         target: Option<shell::ClientEndpointFocusTarget>,

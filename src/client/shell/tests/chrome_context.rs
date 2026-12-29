@@ -527,3 +527,54 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
             if params.workspace_id == "ws_1" && !params.close_group
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn midnight_commander_selects_the_clicked_machine_without_writing_to_the_pane() {
+    if !crate::platform::file_receive_supported() {
+        return;
+    }
+    use crate::platform::mc::Panel;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let mut data = snapshot();
+    let id = data.panes[0].pane_id.clone();
+    data.panes[0].foreground_cwd = Some("/project with spaces".into());
+    state.snapshot = Some(Box::new(data));
+    for remote in [false, true] {
+        let endpoint = if remote {
+            ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate())
+        } else {
+            ClientEndpointId::Local
+        };
+        state.active_endpoint_id = endpoint.clone();
+        state.open_pane_context_menu(id.clone(), 4, 3);
+        let Some(ClientShellOverlay::ContextMenu(m)) = &state.overlay else {
+            panic!("missing menu");
+        };
+        let items = m.items();
+        let index = items
+            .iter()
+            .position(|item| item.action == ClientContextMenuAction::Mc)
+            .unwrap();
+        assert_eq!(items[index - 1].action, ClientContextMenuAction::Files);
+        let mut out = ClientShellInput::default();
+        state.activate_context_menu_item(index, &mut out);
+        let Some(ClientShellOverlay::ContextMenu(m)) = &state.overlay else {
+            panic!("missing MC submenu");
+        };
+        assert_eq!(m.items().len(), if remote { 3 } else { 2 });
+        state.activate_context_menu_item(if remote { 2 } else { 0 }, &mut out);
+        let launch = state.mc_request.take().unwrap();
+        assert_eq!(
+            launch.panel,
+            if remote {
+                Panel::Server
+            } else {
+                Panel::Clipboard
+            }
+        );
+        assert_eq!(launch.endpoint, endpoint);
+        assert_eq!(launch.cwd.as_deref(), Some("/project with spaces"));
+        assert!(out.requests.is_empty() && out.actions.is_empty());
+    }
+}

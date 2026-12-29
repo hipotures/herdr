@@ -540,6 +540,10 @@ pub(super) enum ClientContextMenuAction {
     SplitDown,
     Zoom,
     Files,
+    #[cfg(unix)]
+    Mc,
+    #[cfg(unix)]
+    McOpen(crate::platform::mc::Panel),
     Clipboard,
     ToggleRightClickPassthrough,
     ClosePane,
@@ -547,6 +551,11 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
+    #[cfg(unix)]
+    Mc {
+        endpoint: ClientEndpointId,
+        cwd: Option<String>,
+    },
     Workspace {
         workspace_id: String,
         is_git: bool,
@@ -919,6 +928,8 @@ pub(crate) struct ClientShellState {
     pub(super) hits: ShellHitMap,
     pub(super) received: super::received::Received,
     pub(super) files: super::files::Files,
+    #[cfg(unix)]
+    pub(in crate::client) mc_request: Option<crate::client::mc::Launch>,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
@@ -1096,6 +1107,8 @@ impl ClientShellState {
             hits: ShellHitMap::default(),
             received: Default::default(),
             files: Default::default(),
+            #[cfg(unix)]
+            mc_request: None,
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: preferences

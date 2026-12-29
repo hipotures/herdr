@@ -795,3 +795,63 @@ impl Picker {
         area
     }
 }
+
+#[cfg(unix)]
+impl ClientShellState {
+    pub(in crate::client) fn handle_mc(
+        &mut self,
+        message: crate::client::mc::Message,
+        now: Instant,
+    ) {
+        use crate::client::mc::Message;
+        use crate::platform::mc::{Action, Entry};
+        match message {
+            Message::Error(e) => self.set_endpoint_error(e),
+            Message::Request(action, reply) => {
+                if reply.is_closed() {
+                    return;
+                }
+                let result = match action {
+                    Action::List => Ok(self
+                        .received
+                        .entries
+                        .iter()
+                        .filter_map(|e| {
+                            Some(Entry {
+                                sequence: e.sequence,
+                                path: e.path.clone(),
+                                stamp: e.stamp.clone()?,
+                                date: e.received_at.clone(),
+                            })
+                        })
+                        .collect()),
+                    Action::Remove(_)
+                        if self.files.pasting_received() || self.received.copying.is_some() =>
+                    {
+                        Err("Clipboard in use".into())
+                    }
+                    Action::Remove(path) => {
+                        if self.received_index(&path).is_none() {
+                            Err("This receipt is no longer available".into())
+                        } else {
+                            self.remove_received(&path);
+                            Ok(Vec::new())
+                        }
+                    }
+                    Action::Add(path, stamp) => {
+                        self.remember_received_file(
+                            ClientEndpointId::Local,
+                            None,
+                            path,
+                            Some(stamp),
+                            false,
+                            now,
+                        );
+                        Ok(Vec::new())
+                    }
+                };
+                let _ = reply.send(result);
+            }
+        }
+    }
+}

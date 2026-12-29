@@ -32,6 +32,8 @@ mod handshake;
 mod image_files;
 mod input;
 mod loop_config;
+#[cfg(unix)]
+mod mc;
 mod notifications;
 mod received_files;
 mod shell;
@@ -885,6 +887,10 @@ async fn run_client_loop(
                 shell.timer_delay(std::time::Instant::now())
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
+        #[cfg(unix)]
+        if let Some(request) = state.shell.as_mut().and_then(|s| s.mc_request.take()) {
+            mc::launch(request, &endpoint_catalog, event_tx.clone());
+        }
         let immediate_event = scheduled_activation.take().or_else(|| {
             let request = state.shell.as_mut()?.take_received_copy()?;
             file_inbox.restore(request, event_tx.clone())
@@ -1036,6 +1042,13 @@ async fn run_client_loop(
                             now,
                         );
                     }
+                    received_files::present_file_update(&mut state);
+                }
+            }
+            #[cfg(unix)]
+            ClientLoopEvent::Mc(message) => {
+                if let Some(shell) = state.shell.as_mut() {
+                    shell.handle_mc(message, now);
                     received_files::present_file_update(&mut state);
                 }
             }

@@ -626,9 +626,14 @@ impl ClientShellState {
                     let highlighted = match self.overlay.as_ref() {
                         Some(ClientShellOverlay::ContextMenu(menu))
                             if key.code == KeyCode::Right
-                                && !menu.items().get(menu.highlighted).is_some_and(|item| {
-                                    item.action == ClientContextMenuAction::Clipboard
-                                }) =>
+                                && !menu.items().get(menu.highlighted).is_some_and(
+                                    |item| match item.action {
+                                        ClientContextMenuAction::Clipboard => true,
+                                        #[cfg(unix)]
+                                        ClientContextMenuAction::Mc => true,
+                                        _ => false,
+                                    },
+                                ) =>
                         {
                             return
                         }
