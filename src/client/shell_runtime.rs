@@ -715,7 +715,8 @@ pub(super) fn finish_client_shell_input(
 ) -> Result<bool, ClientError> {
     apply_client_shell_input_source_changes(state, prefix_input_source);
     if outcome.detach {
-        let _ = write_to_server(endpoints, &ClientMessage::Detach);
+        // The registry detaches on drop. A second Detach can reset the SSH
+        // bridge when the server closes with the extra message still unread.
         return Ok(true);
     }
     if outcome.resize {
@@ -838,18 +839,41 @@ pub(super) fn finish_client_shell_input(
 mod tests {
     use super::*;
 
+    #[derive(Clone, Default)]
+    struct Capture(std::sync::Arc<std::sync::Mutex<Vec<ClientMessage>>>);
+
+    impl endpoint::EndpointTransport for Capture {
+        fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
+            self.0.lock().unwrap().push(message.clone());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn detaching_the_shell_sends_exactly_one_detach() {
+        let capture = Capture::default();
+        let mut endpoints = endpoint::EndpointRegistry::new(capture.clone(), 1, Default::default());
+        let outcome = shell::ClientShellInput {
+            detach: true,
+            ..Default::default()
+        };
+        assert!(finish_client_shell_input(
+            &mut ClientState::test_new(),
+            outcome,
+            None,
+            &mut endpoints,
+            &mut None,
+            &mut endpoint_commands::EndpointCommands::default(),
+            &mut crate::platform::RealPrefixInputSource::default(),
+            &mut None,
+        )
+        .unwrap());
+        drop(endpoints);
+        assert_eq!(*capture.0.lock().unwrap(), vec![ClientMessage::Detach]);
+    }
+
     #[test]
     fn host_color_reaches_server_before_first_snapshot() {
-        #[derive(Clone)]
-        struct Capture(std::sync::Arc<std::sync::Mutex<Vec<ClientMessage>>>);
-
-        impl endpoint::EndpointTransport for Capture {
-            fn send(&mut self, message: &ClientMessage) -> std::io::Result<()> {
-                self.0.lock().unwrap().push(message.clone());
-                Ok(())
-            }
-        }
-
         let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut endpoints = endpoint::EndpointRegistry::new(
             Capture(sent.clone()),

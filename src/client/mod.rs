@@ -1142,10 +1142,7 @@ async fn run_client_loop(
                             }
                             continue;
                         }
-                        AttachInputAction::Detach => {
-                            let _ = write_to_server(&mut write_stream, &ClientMessage::Detach);
-                            return Ok(());
-                        }
+                        AttachInputAction::Detach => return Ok(()),
                         AttachInputAction::None => continue,
                     }
                 } else {
@@ -1434,7 +1431,6 @@ async fn run_client_loop(
             }
             ClientLoopEvent::TerminalUnavailable(err) => {
                 info!(err = %err, "client terminal unavailable; detaching");
-                let _ = write_to_server(&mut write_stream, &ClientMessage::Detach);
                 return Ok(());
             }
             ClientLoopEvent::Resize(
@@ -2628,9 +2624,7 @@ async fn run_client_loop(
         }
     }
 
-    // Clean exit (Ctrl+C). Send Detach before closing.
-    let detach = ClientMessage::Detach;
-    let _ = write_to_server(&mut write_stream, &detach);
+    // EndpointRegistry::drop sends and flushes Detach once per connection.
     let _ = io::stdout().flush();
 
     Ok(())
