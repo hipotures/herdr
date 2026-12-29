@@ -145,7 +145,7 @@ fn server_shortcut(dir: &Path, machine: &SavedSshEndpoint) -> io::Result<Option<
     Ok(Some(format!("sh://{alias}{home}")))
 }
 
-fn profile(dir: &Path, home: &str, server: Option<&str>) -> io::Result<()> {
+fn profile(dir: &Path, clipboard: &str, home: &str, server: Option<&str>) -> io::Result<()> {
     let config = dir.join(".config/mc");
     fs::create_dir_all(&config)?;
     let data = dir.join(".local/share/mc/extfs.d");
@@ -185,7 +185,7 @@ fn profile(dir: &Path, home: &str, server: Option<&str>) -> io::Result<()> {
     let mut hotlist = String::new();
     for (label, path) in super::PLACES
         .iter()
-        .zip([Some("/herdr://"), Some(home), server])
+        .zip([Some(clipboard), Some(home), server])
     {
         if let Some(path) = path {
             hotlist.push_str(&format!(
@@ -228,14 +228,15 @@ impl Window {
             Some(machine) => server_shortcut(dir, machine)?,
             None => None,
         };
-        profile(dir, home, server.as_deref())?;
+        let clipboard = format!("/herdr://{CLIPBOARD_DIR}");
+        profile(dir, &clipboard, home, server.as_deref())?;
         let listener = std::os::unix::net::UnixListener::bind(dir.join("queue.sock"))?;
         listener.set_nonblocking(true)?;
         // Start MC directly in a desktop PTY. Never send commands to the
         // clicked shell, even when the owner is a remote pane.
         let mut cmd = portable_pty::CommandBuilder::new(mc);
         cmd.cwd(home);
-        cmd.args(["/herdr://", home]);
+        cmd.args([clipboard.as_str(), home]);
         cmd.env_remove("MC_SID");
         cmd.env_remove("LINES");
         cmd.env_remove("COLUMNS");

@@ -81,12 +81,18 @@ fn export(entry: Entry, dest: &str) -> io::Result<()> {
     check(src.metadata()?)
 }
 
-fn import(name: &str, source: &str) -> io::Result<()> {
-    if !crate::file_transfer::valid_name(name) {
-        return Err(io::Error::other(
-            "Choose a regular file with a visible name",
-        ));
+// MC passes a path relative to the extfs root. The queue indexes only
+// the displayed basename, including the receipt number for duplicates.
+fn clipboard_name(path: &str) -> io::Result<&str> {
+    match path.split_once('/') {
+        Some((CLIPBOARD_DIR, name)) if crate::file_transfer::valid_name(name) => Ok(name),
+        _ => Err(io::Error::other(
+            "Choose a visible file in herdr://clipboard",
+        )),
     }
+}
+
+fn import(name: &str, source: &str) -> io::Result<()> {
     let selection = Selection {
         path: source.to_owned(),
         stamp: Stamp::new(&fs::symlink_metadata(source)?),
@@ -121,16 +127,45 @@ pub(crate) fn helper(args: &[String]) -> io::Result<()> {
             }
         }
         Some("copyout") if args.len() == 4 => {
-            let Reply::File(entry) = call(Request::Get(args[2].clone()))? else {
+            let name = clipboard_name(&args[2])?;
+            let Reply::File(entry) = call(Request::Get(name.to_owned()))? else {
                 return Err(io::Error::other("Missing receipt"));
             };
             export(entry, &args[3])?;
         }
-        Some("copyin") if args.len() == 4 => import(&args[2], &args[3])?,
+        Some("copyin") if args.len() == 4 => import(clipboard_name(&args[2])?, &args[3])?,
         Some("rm") if args.len() == 3 => {
-            call(Request::Forget(args[2].clone()))?;
+            call(Request::Forget(clipboard_name(&args[2])?.to_owned()))?;
         }
         _ => return Err(io::Error::other("Unsupported Herdr clipboard operation")),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mc_operations_only_accept_direct_children_of_the_clipboard() {
+        for label in ["report.md", "#2 próba 1.pdf", "clipboard"] {
+            assert_eq!(
+                clipboard_name(&format!("clipboard/{label}")).unwrap(),
+                label
+            );
+        }
+        for path in [
+            "report.md",
+            "clipboard",
+            "clipboard/",
+            "/clipboard/a",
+            "other/a",
+            "clipboard/..",
+            "clipboard/../a",
+            "clipboard/a/b",
+            "clipboard/.hidden",
+        ] {
+            assert!(clipboard_name(path).is_err(), "{path}");
+        }
+    }
 }

@@ -13,6 +13,7 @@ use tokio::{
 };
 
 pub(crate) const PLACES: [&str; 3] = ["Herdr Clipboard", "Herdr Local", "Herdr Server"];
+const CLIPBOARD_DIR: &str = "clipboard";
 
 mod desktop;
 mod extfs;
@@ -68,7 +69,8 @@ struct Listing(std::collections::BTreeMap<String, Entry>);
 
 impl Listing {
     fn refresh(&mut self, entries: Vec<Entry>) -> String {
-        let mut lines = String::new();
+        // MC must be able to enter the directory even with no receipts.
+        let mut lines = format!("drwx------ 2 0 0 0 01-01-1970 00:00:00 {CLIPBOARD_DIR}\n");
         let mut next = Self::default();
         for entry in entries {
             let Some(name) = entry
@@ -101,7 +103,7 @@ impl Listing {
                 "01-01-1970 00:00:00".into()
             };
             lines.push_str(&format!(
-                "-rw------- 1 0 0 {} {date} {label}\n",
+                "-rw------- 1 0 0 {} {date} {CLIPBOARD_DIR}/{label}\n",
                 entry.stamp.size
             ));
             next.0.insert(label, entry);
@@ -209,7 +211,8 @@ mod tests {
         let first = receipt(1, "a b.pdf");
         let later = receipt(2, "a b.pdf");
         let rows = listing.refresh(vec![first.clone(), later.clone(), receipt(3, "#2 a b.pdf")]);
-        assert!(rows.contains("12-29-2026 17:26:37 a b.pdf\n"));
+        assert!(rows.contains("12-29-2026 17:26:37 clipboard/a b.pdf\n"));
+        assert!(rows.contains("12-29-2026 17:26:37 clipboard/#2 a b.pdf\n"));
         assert_eq!(listing.0.len(), 3);
         assert_eq!(listing.0["a b.pdf"].path, first.path);
         assert_eq!(listing.0["#2 a b.pdf"].path, later.path);
@@ -219,10 +222,15 @@ mod tests {
     }
 
     #[test]
-    fn extfs_listing_rejects_line_breaks_and_hidden_names() {
+    fn empty_clipboard_still_has_a_directory_and_rejects_unsafe_names() {
         let mut listing = Listing::default();
-        assert!(listing
-            .refresh(vec![receipt(1, "a\nb"), receipt(2, ".hidden")])
-            .is_empty());
+        let empty = listing.refresh(Vec::new());
+        assert!(empty.starts_with("drwx") && empty.ends_with(" clipboard\n"));
+        assert_eq!(empty.lines().count(), 1);
+        assert_eq!(
+            listing.refresh(vec![receipt(1, "a\nb"), receipt(2, ".hidden")]),
+            empty
+        );
+        assert!(listing.0.is_empty());
     }
 }

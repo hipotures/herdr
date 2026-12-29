@@ -83,13 +83,15 @@ a location for the active side with the mouse, a number or F1–F3.
 
 | Shortcut | Directory |
 | --- | --- |
-| 1 Clipboard | Shared Herdr history at /herdr:// |
+| 1 Clipboard | Shared Herdr history at `herdr://clipboard` |
 | 2 Local | Desktop home directory |
 | 3 Server | Remote home directory on the clicked pane's SSH machine |
 
 Server uses the desktop machine label in the MC path. For example, a
 machine named `gpum` with SSH login `user` opens at `sh://gpum/home/user`.
-Spaces become hyphens. Reopen MC after renaming a machine. Each new MC
+Spaces become hyphens. Reopen MC after renaming a machine. If you still see
+`sh://herdr-server`, save any queued files and quit MC. Install the desktop
+package, detach and start the updated desktop client. Each new MC
 starts with the standard Linux home path (`/home/<login>` or `/root` for
 root), independently of the shell's working directory.
 
