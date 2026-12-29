@@ -131,7 +131,8 @@ fn header_uses_only_the_right_border_and_keeps_real_filenames_private() {
     assert_eq!(button.y, shell.hits.panes[0].rect.y);
     click(&mut shell, button);
     let text = draw(&mut shell);
-    assert_eq!(text.matches("01234567890123456789..").count(), 2);
+    assert!(text.contains("#1 01234567890123456.."), "{text}");
+    assert!(text.contains("#2 01234567890123456.."), "{text}");
     assert!(!text.contains("/cache") && !text.contains("full.pdf"));
     assert_eq!(shell.hits.received_rows.len(), 2);
     send(&mut shell, &remote, "/cache/3/another.pdf", true);
@@ -521,4 +522,24 @@ fn separate_pane_headers_keep_their_origin_across_focus_changes_and_arrivals() {
     draw(&mut shell);
     assert!(shell.hits.received_buttons.is_empty());
     assert_eq!(shell.received.count(), 2);
+}
+
+#[test]
+fn delete_button_in_the_pane_menu_forgets_a_duplicate_immediately() {
+    let (mut shell, remote) = desktop();
+    send(&mut shell, &remote, "/cache/one/report.md", true);
+    send(&mut shell, &remote, "/cache/two/report.md", true);
+    let menu = open_queue(&mut shell);
+    assert!(menu.contains("#1 report.md") && menu.contains("#2 report.md"));
+    let delete = shell.hits.received_delete;
+    click(&mut shell, delete);
+    assert_eq!(shell.received.count(), 1);
+    assert!(shell.take_received_copy().is_none());
+    draw(&mut shell);
+    let button = shell.hits.received_buttons[0].0;
+    click(&mut shell, button);
+    assert_eq!(
+        shell.take_received_copy().unwrap().paths[0],
+        std::path::Path::new("/cache/two/report.md")
+    );
 }

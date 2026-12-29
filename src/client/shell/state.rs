@@ -115,6 +115,7 @@ pub(super) struct ShellHitMap {
     pub(super) received_buttons: Vec<(Rect, received::PaneOrigin)>,
     pub(super) received_machines: Vec<(Rect, ClientEndpointId)>,
     pub(super) received_batch: [Rect; 2],
+    pub(super) received_delete: Rect,
     pub(super) received_rows: Vec<(Rect, usize)>,
     pub(super) notification_toast: Rect,
     pub(super) global_menu_rows: Vec<(Rect, usize)>,

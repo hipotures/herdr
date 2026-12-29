@@ -542,6 +542,10 @@ impl ClientShellState {
                     self.files.message = why.into();
                 }
             }
+            KeyCode::Delete if queue => {
+                let index = *cursor;
+                self.files.message = self.forget_queue_selection(index);
+            }
             KeyCode::Backspace if queue => self.files.queue_side = None,
             _ if queue => {}
             KeyCode::F(5) if self.files.queue_side.is_some() => {

@@ -441,7 +441,7 @@ impl ClientShellState {
         let text = if !status.is_empty() {
             status
         } else if f.queue_active() {
-            " F5 keeps the file in 📋   F6 removes it after saving   Tab switch panel".into()
+            " Del removes from 📋 only   F5 keeps   F6 moves   Tab switch panel".into()
         } else if let Ok(item) = f.panels[f.active].choose() {
             format!(" Shift+Enter → Path history   {}", item.selection.path)
         } else {
@@ -480,16 +480,20 @@ impl ClientShellState {
             (KeyCode::F(6), " F6 Move ", "F6 Move"),
             (KeyCode::F(7), " F7 Machine ", "F7 Host"),
             (KeyCode::F(8), paste.as_str(), paste.as_str()),
+            (KeyCode::Delete, " Del Remove ", "Del"),
             (KeyCode::F(4), " F4 Hidden ", "F4 Hidden"),
             (KeyCode::F(9), " F9 Reload ", "F9 Reload"),
             (KeyCode::Esc, " Esc Close ", "Esc"),
         ];
         for (key, full, short) in buttons {
-            let label = if screen.width < 36 {
+            if (key == KeyCode::Delete && !queue) || (queue && matches!(key, KeyCode::F(4 | 9))) {
+                continue;
+            }
+            let label = if screen.width < 40 {
                 short.split_once(' ').map_or(short, |(key, _)| key)
-            } else if key == KeyCode::F(8) && screen.width < 41 {
+            } else if key == KeyCode::F(8) && screen.width < 45 {
                 "F8 All"
-            } else if small {
+            } else if small || (queue && screen.width < 71) {
                 short
             } else if compact {
                 full.trim()
@@ -501,7 +505,7 @@ impl ClientShellState {
                 break;
             }
             let r = Rect::new(x, screen.bottom() - 1, w, 1);
-            let style = if (key == KeyCode::F(8) && count == 0)
+            let style = if (matches!(key, KeyCode::F(8) | KeyCode::Delete) && count == 0)
                 || (key == KeyCode::F(6) && (!queue || count == 0))
             {
                 base.fg(p.overlay1)

@@ -46,9 +46,12 @@ desktop copies of files and is separate from the five recent paths.
 | --- | --- |
 | F5 Copy | Copy to the opposite panel. Copying into 📋 takes a private desktop snapshot. Copying out keeps the entry and cancels its expiry timer. |
 | F6 Move | From 📋 only, save the selected file in the opposite directory and remove its entry after confirmation. |
+| Del Remove | Immediately forget just the selected 📋 entry. The disk file and system clipboard stay intact. |
 | F7 Machine | Choose a machine for this panel. |
 | F8 Paste all or Ctrl+V | Save the entire queue into the active directory. If 📋 is active, use the opposite directory. |
 
+Identical names get receipt numbers in the menu and in Files. A larger
+number means a later arrival. These labels do not change filenames.
 Paste all removes each confirmed entry. A collision or failure stops the batch.
 Existing files, later arrivals and unsaved items stay intact. These operations
 leave the system clipboard and the original files alone.

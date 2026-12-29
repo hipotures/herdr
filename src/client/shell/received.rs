@@ -22,6 +22,8 @@ pub(super) struct PaneOrigin {
 }
 
 struct Entry {
+    label: String,
+    sequence: u64,
     machine: ClientEndpointId,
     origin: Option<PaneOrigin>,
     path: PathBuf,
@@ -31,6 +33,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Received {
     entries: VecDeque<Entry>,
+    sequence: u64,
     sources: HashSet<ClientEndpointId>,
     expires: HashMap<PathBuf, Instant>,
     next_expiry: Option<Instant>,
@@ -53,9 +56,11 @@ impl Received {
     }
 
     pub(super) fn file_row(&self, index: usize) -> Option<(&str, Option<u64>, bool)> {
-        let Entry { path, stamp, .. } = self.entries.get(index)?;
+        let Entry {
+            label, path, stamp, ..
+        } = self.entries.get(index)?;
         Some((
-            name(path),
+            label,
             stamp.as_ref().map(|s| s.size),
             self.expires.contains_key(path),
         ))
@@ -208,6 +213,19 @@ impl Received {
 }
 
 impl ClientShellState {
+    pub(super) fn forget_queue_selection(&mut self, index: usize) -> String {
+        if self.received.copying.is_some() {
+            return "File action still in progress".into();
+        }
+        let Some(entry) = self.received.entries.get(index) else {
+            return "Clipboard empty".into();
+        };
+        let path = entry.path.clone();
+        let message = format!("Removed {} from Herdr clipboard", entry.label);
+        self.remove_received(&path);
+        message
+    }
+
     pub(super) fn remove_received(&mut self, path: &Path) {
         if let Some(index) = self
             .received
@@ -252,8 +270,23 @@ impl ClientShellState {
                 queue.refresh();
             }
         }
+        // Preserve the receipt numbers as older versions disappear. A display
+        // label never changes the basename, cache path, or transfer identity.
+        queue.sequence += 1;
+        let sequence = queue.sequence;
+        let mut label = name(&path).to_owned();
+        if let Some(earlier) = queue
+            .entries
+            .iter_mut()
+            .find(|e| name(&e.path) == name(&path))
+        {
+            earlier.label = format!("#{} {}", earlier.sequence, name(&earlier.path));
+            label = format!("#{sequence} {label}");
+        }
         queue.sources.insert(source.clone());
         queue.entries.push_back(Entry {
+            sequence,
+            label,
             machine: source,
             origin,
             path,
@@ -292,6 +325,7 @@ impl ClientShellState {
             }
             self.hits.received_rows.clear();
             self.hits.received_batch = Default::default();
+            self.hits.received_delete = Rect::default();
         }
         queue.expires.retain(|_, t| *t > now);
         queue.refresh();
@@ -382,6 +416,7 @@ impl ClientShellState {
         } else if !paths.is_empty() {
             self.hits.received_rows.clear();
             self.hits.received_batch = Default::default();
+            self.hits.received_delete = Rect::default();
             self.overlay = Some(ClientShellOverlay::ReceivedFiles(Picker {
                 anchor,
                 paths,
@@ -444,6 +479,10 @@ impl ClientShellState {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Moved => {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        if contains(self.hits.received_delete, point) {
+                            self.received_key(KeyCode::Delete, outcome);
+                            return true;
+                        }
                         if let Some(i) = self
                             .hits
                             .received_batch
@@ -606,6 +645,19 @@ impl Picker {
             &title,
             base.fg(palette.yellow),
         );
+        hits.received_delete = Rect::default();
+        if inner.width >= display_width(&title) + 6 {
+            let delete = Rect::new(inner.right() - 5, area.y, 5, 1);
+            hits.received_delete = delete;
+            put_text(
+                b,
+                delete.x,
+                delete.y,
+                delete.width,
+                " Del ",
+                base.fg(palette.accent).add_modifier(Modifier::BOLD),
+            );
+        }
         if batch && inner.height >= 3 {
             let split = inner.width - 6;
             let all = Rect::new(inner.x, inner.y, split, 1);
@@ -678,7 +730,13 @@ impl Picker {
                 rect.x.saturating_add(1),
                 rect.y,
                 label.width.saturating_sub(2),
-                &short_name(name(path)),
+                &short_name(
+                    queue
+                        .entries
+                        .iter()
+                        .find(|entry| &entry.path == path)
+                        .map_or_else(|| name(path), |entry| entry.label.as_str()),
+                ),
                 style,
             );
             hits.received_rows.push((rect, index));

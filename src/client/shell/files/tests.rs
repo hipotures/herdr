@@ -871,6 +871,15 @@ fn clipboard_panel_handles_buttons_mouse_and_keeps_folder_position() {
                 .iter()
                 .any(|(_, key)| *key == KeyCode::F(n)));
         }
+        assert!(
+            f.state
+                .files
+                .hits
+                .buttons
+                .iter()
+                .any(|(_, key)| *key == KeyCode::Delete),
+            "width={width}"
+        );
         assert_eq!(b[(1, 3)].symbol(), "b");
     }
     let rows = f.state.files.hits.rows[0];
@@ -915,4 +924,49 @@ fn queue_copy_cancels_only_its_own_timer_and_tracks_selection_on_expiry() {
     assert_eq!(f.state.received.count(), 1);
     assert_eq!(f.state.files.queue_cursor, 0);
     assert_eq!(f.state.received.file_row(0).unwrap().0, "b.md");
+}
+
+#[test]
+fn delete_in_files_forgets_only_the_selected_version_and_never_touches_disk() {
+    let mut f = Fixture::new();
+    f.open();
+    for dir in ["one", "two", "three"] {
+        fs::create_dir(f.root.join(dir)).unwrap();
+        f.receive(&format!("{dir}/report.md"), dir.as_bytes());
+    }
+    assert!(f.key(KeyCode::Delete).actions.is_empty());
+    assert_eq!(f.state.received.count(), 3);
+    f.key(KeyCode::F(2));
+    f.key(KeyCode::Down);
+    let response = f.state.handle_input_bytes(b"\x1b[3~");
+    assert!(response.requests.is_empty() && response.actions.is_empty());
+    assert_eq!(f.state.received.count(), 2);
+    assert_eq!(f.state.received.file_row(0).unwrap().0, "#1 report.md");
+    assert_eq!(f.state.received.file_row(1).unwrap().0, "#3 report.md");
+    f.key(KeyCode::Home);
+    let area = Rect::new(0, 0, 120, 14);
+    f.state.files.hits = f.state.render_files(&mut Buffer::empty(area), area, false);
+    let button = f
+        .state
+        .files
+        .hits
+        .buttons
+        .iter()
+        .find(|(_, k)| *k == KeyCode::Delete)
+        .unwrap()
+        .0;
+    let out = f.state.handle_raw_events(vec![click(button.x, button.y)]);
+    assert!(out.requests.is_empty() && out.actions.is_empty());
+    assert_eq!(f.state.received.count(), 1);
+    let out = f.key(KeyCode::F(8));
+    f.complete_files(out);
+    assert_eq!(fs::read(f.root.join("out/report.md")).unwrap(), b"three");
+    assert_eq!(f.state.received.count(), 0);
+    for dir in ["one", "two", "three"] {
+        assert_eq!(
+            fs::read(f.root.join(dir).join("report.md")).unwrap(),
+            dir.as_bytes()
+        );
+    }
+    assert!(f.state.take_received_copy().is_none());
 }
