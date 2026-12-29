@@ -455,10 +455,11 @@ impl ClientShellState {
         // The browser replaces only the terminal contents. Keep the existing
         // pane frame, split handles and cursor in a different focused pane.
         self.files.hits = Default::default();
-        if let Some(bounds) = self.browser_bounds(layout.pane_surface) {
+        if let Some(hits) = self.render_file_pane(&mut buffer, layout.pane_surface) {
+            let bounds = hits.bounds;
+            self.files.hits = hits;
             // Reuse the chrome buffer. Replacing just these cells also removes
             // any hyperlinks from the covered terminal, even for equal text.
-            self.files.hits = self.render_files(&mut buffer, bounds, false);
             occlusion.cover(bounds);
             for y in bounds.y..bounds.bottom() {
                 let start = usize::from(y) * usize::from(frame.width);

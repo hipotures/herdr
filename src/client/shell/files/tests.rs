@@ -364,6 +364,103 @@ fn click(x: u16, y: u16) -> RawInputEvent {
 }
 
 #[test]
+fn lone_browser_has_one_frame_with_or_without_a_scrollbar_gutter() {
+    for (gutter, visible) in [(0, false), (1, false), (1, true)] {
+        let mut f = Fixture::new();
+        f.open();
+        let mut surface = crate::client::shell::tests::surface();
+        let full = Rect::new(0, 0, 80, 18);
+        let mut buf = Buffer::empty(full);
+        buf[(79, 3)].set_symbol("#");
+        surface.frame = FrameData::from_ratatui_buffer(&buf, None);
+        surface.panes[0].rect = full.into();
+        surface.panes[0].inner_rect = Rect::new(0, 0, 80 - gutter, 18).into();
+        surface.panes[0].scrollbar_rect = visible.then(|| Rect::new(79, 0, 1, 18).into());
+        f.state.set_pane_surface(surface);
+        let rendered = f
+            .state
+            .compose(120, 24)
+            .unwrap()
+            .to_ratatui_buffer()
+            .unwrap();
+        let pane = f.state.hits.panes[0].inner_rect;
+        let (x, y) = (pane.x, pane.y);
+        let (r, b) = (pane.right() - 1, pane.bottom() - 1);
+        assert_eq!(f.state.visible_file_area(), Some(pane));
+        for (pos, symbol) in [
+            ((x, y), "┌"),
+            ((r, y), "┐"),
+            ((x, b), "└"),
+            ((r, b), "┘"),
+            ((x, y + 3), "│"),
+            ((r, y + 3), "│"),
+            ((x + 2, y + 1), "L"),
+        ] {
+            assert_eq!(rendered[pos].symbol(), symbol, "at {pos:?}");
+        }
+        if gutter == 1 {
+            assert_eq!(rendered[(r + 1, y + 3)].symbol(), "#");
+        }
+        let hits = &f.state.files.hits;
+        assert_eq!(hits.headers[0].x, x + 1);
+        assert_eq!(hits.headers[1].right(), r);
+        assert_eq!(hits.buttons[0].0.y, b - 1);
+        let header = hits.headers[1];
+        let ignored = f.state.handle_raw_events(vec![click(header.x, y)]);
+        assert!(ignored.actions.is_empty() && ignored.requests.is_empty());
+        assert!(f.state.files.picker.is_none());
+        f.state.handle_raw_events(vec![click(header.x, header.y)]);
+        assert!(f.state.files.picker.is_some());
+        assert_eq!(f.state.files.active, 1);
+        let picker = f
+            .state
+            .compose(120, 24)
+            .unwrap()
+            .to_ratatui_buffer()
+            .unwrap();
+        assert_eq!(picker[(x, y)].symbol(), "┌");
+        assert_eq!(picker[(r, b)].symbol(), "┘");
+    }
+}
+
+#[test]
+fn files_reuses_shared_dividers_when_outer_borders_are_off() {
+    let mut f = Fixture::new();
+    f.open();
+    let mut surface = crate::client::shell::tests::surface();
+    let mut buf = Buffer::empty(Rect::new(0, 0, 90, 20));
+    let mut pane = surface.panes[0].clone();
+    pane.rect = Rect::new(0, 0, 45, 10).into();
+    pane.inner_rect = pane.rect;
+    surface.panes[0] = pane.clone();
+    pane.focused = false;
+    pane.pane_id = "right".into();
+    pane.rect = Rect::new(45, 0, 45, 10).into();
+    pane.inner_rect = Rect::new(46, 0, 44, 10).into();
+    surface.panes.push(pane.clone());
+    pane.pane_id = "below".into();
+    pane.rect = Rect::new(0, 10, 90, 10).into();
+    pane.inner_rect = Rect::new(0, 11, 90, 9).into();
+    surface.panes.push(pane);
+    buf[(45, 3)].set_symbol("│");
+    buf[(9, 10)].set_symbol("─");
+    surface.frame = FrameData::from_ratatui_buffer(&buf, None);
+    f.state.set_pane_surface(surface);
+    let rendered = f
+        .state
+        .compose(120, 24)
+        .unwrap()
+        .to_ratatui_buffer()
+        .unwrap();
+    let area = f.state.hits.panes[0].inner_rect;
+    assert_eq!(rendered[(area.x, area.y)].symbol(), "┌");
+    assert_eq!(rendered[(area.right(), area.y + 3)].symbol(), "│");
+    assert_eq!(rendered[(area.x + 9, area.bottom())].symbol(), "─");
+    assert_eq!(f.state.files.hits.headers[1].right(), area.right());
+    assert_eq!(f.state.files.hits.buttons[0].0.bottom(), area.bottom());
+}
+
+#[test]
 fn browser_replaces_only_the_pane_interior_and_keeps_sibling_input_live() {
     use crate::protocol::SurfaceRect;
     let mut f = Fixture::new();

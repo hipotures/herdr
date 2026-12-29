@@ -247,16 +247,6 @@ impl ClientShellState {
         })
     }
 
-    pub(super) fn browser_bounds(&self, surface: Rect) -> Option<Rect> {
-        let pane = self.file_pane()?;
-        self.hits
-            .panes
-            .iter()
-            .find(|h| h.pane_id == pane)
-            .map(|hit| hit.inner_rect.intersection(surface))
-            .filter(|r| !r.is_empty())
-    }
-
     pub(super) fn visible_file_area(&self) -> Option<Rect> {
         (self.files.owner.is_some() && !self.files.hits.bounds.is_empty())
             .then_some(self.files.hits.bounds)

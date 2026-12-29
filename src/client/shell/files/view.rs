@@ -1,10 +1,11 @@
 use super::super::render::{display_width, panel, put_text};
 use super::*;
+use ratatui::widgets::{Block, Borders, Widget};
 
 #[derive(Default)]
 pub(in crate::client::shell) struct Hits {
     pub(in crate::client::shell) area: Rect,
-    pub(super) bounds: Rect,
+    pub(in crate::client::shell) bounds: Rect,
     pub(super) rows: [Rect; 2],
     pub(super) headers: [Rect; 2],
     pub(super) top: [usize; 2],
@@ -47,7 +48,90 @@ fn row(rect: Rect, n: u16) -> Rect {
     Rect::new(rect.x, rect.y + n, rect.width, 1)
 }
 
+// Compare uncut pane rectangles so clipping on resize cannot create borders.
+// A neighbor can own a shared edge when the user turns off pane gaps.
+fn missing_borders(pane: &PaneHit, surface: Rect, panes: &[PaneHit]) -> Borders {
+    let outer = pane.rect;
+    let inner = pane.inner_rect;
+    let mut borders = Borders::NONE;
+    borders.set(Borders::LEFT, inner.x == outer.x);
+    borders.set(Borders::TOP, inner.y == outer.y);
+    if inner.bottom() == outer.bottom()
+        && !panes.iter().any(|next| {
+            next.rect.y == outer.bottom()
+                && next.inner_rect.y > next.rect.y
+                && next.rect.x < outer.right()
+                && next.rect.right() > outer.x
+        })
+    {
+        borders |= Borders::BOTTOM;
+    }
+
+    // A one-column inset on the right can be a reserved scrollbar gutter
+    // even when the scrollbar is hidden. Outer borders are symmetric.
+    let right_inset = outer.right().saturating_sub(inner.right());
+    let gutter_only = right_inset == 1
+        && (pane.scrollbar_rect.is_some()
+            || if outer.right() == surface.right() {
+                panes
+                    .iter()
+                    .any(|p| p.rect.x == surface.x && p.inner_rect.x == p.rect.x)
+            } else {
+                panes.iter().all(|p| p.rect.x == p.inner_rect.x)
+            });
+    if (right_inset == 0 || gutter_only)
+        && !panes.iter().any(|next| {
+            next.rect.x == outer.right()
+                && next.inner_rect.x > next.rect.x
+                && next.rect.y < outer.bottom()
+                && next.rect.bottom() > outer.y
+        })
+    {
+        borders |= Borders::RIGHT;
+    }
+    borders
+}
+
 impl ClientShellState {
+    pub(in crate::client::shell) fn render_file_pane(
+        &self,
+        b: &mut Buffer,
+        surface: Rect,
+    ) -> Option<Hits> {
+        let id = self.file_pane()?;
+        let pane = self.hits.panes.iter().find(|h| h.pane_id == id)?;
+        let bounds = pane.inner_rect.intersection(surface).intersection(b.area);
+        if bounds.is_empty() {
+            return None;
+        }
+
+        let borders = missing_borders(pane, surface, &self.hits.panes);
+        let content = if borders.is_empty() || bounds.width < 3 || bounds.height < 3 {
+            bounds
+        } else {
+            let p = &self.config.palette;
+            let color = if self.browsing_files() {
+                p.accent
+            } else {
+                p.overlay0
+            };
+            let block = Block::default()
+                .borders(borders)
+                .border_style(Style::default().fg(color).bg(p.panel_bg));
+            let content = block.inner(bounds);
+            block.render(bounds, b);
+            content
+        };
+        let mut hits = self.render_files(b, content, false);
+        // Keep terminal patches and clicks off the whole frame. The rows and
+        // buttons remain expressed in the inset content coordinates.
+        hits.bounds = bounds;
+        if self.files.picker.is_none() {
+            hits.area = bounds;
+        }
+        Some(hits)
+    }
+
     pub(in crate::client::shell) fn render_files(
         &self,
         b: &mut Buffer,
