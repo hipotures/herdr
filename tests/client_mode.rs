@@ -1081,6 +1081,18 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     );
 
     let mut input = client._master.as_ref().unwrap().take_writer().unwrap();
+    // A selected SSH machine also starts collapsed. Open it once and verify
+    // below that reconnects preserve access to the workspace row.
+    let initial = screen_text();
+    assert!(initial.contains("▸ Test remote"), "{initial}");
+    input
+        .write_all(&sidebar_row_click(&initial, "Test remote"))
+        .unwrap();
+    assert!(wait_until(
+        Duration::from_secs(3),
+        Duration::from_millis(20),
+        || screen_text().contains("remote-ready")
+    ));
     send_pane_shell_command(&remote_api, remote_pane, "reconnect_survivor=ALIVE");
     for cycle in 1..=3 {
         let pid: libc::pid_t = fs::read_to_string(&bridge_pid)

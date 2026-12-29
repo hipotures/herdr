@@ -18,7 +18,7 @@ fn machine_toggle_survives_reattach_and_profile_renames() {
         let config =
             ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
         let mut state = ClientShellState::new(config);
-        state.set_endpoint_catalog(std::slice::from_ref(profile));
+        state.attach_endpoint_catalog(std::slice::from_ref(profile));
         let rect = Rect::new(0, 0, 1, 1);
         state.hits.machines.push(MachineHit {
             rect,
@@ -29,13 +29,25 @@ fn machine_toggle_survives_reattach_and_profile_renames() {
         state
     };
     let mut state = attach(&profile);
-    assert!(state.collapsed_endpoints.is_empty());
+    assert_eq!(state.collapsed_endpoints, HashSet::from([id.clone()]));
     assert!(state.handle_endpoint_machine_click((0, 0), &mut ClientShellInput::default()));
     profile.label = "Renamed".into();
+    state.set_endpoint_catalog(std::slice::from_ref(&profile));
+    assert!(state.collapsed_endpoints.is_empty());
+    let mut restored = attach(&profile);
+    assert!(restored.collapsed_endpoints.is_empty());
+    assert!(restored.handle_endpoint_machine_click((0, 0), &mut ClientShellInput::default()));
+    // A temporary keyboard reveal and a preference write must not undo the click.
+    restored.collapsed_endpoints.remove(&id);
+    restored.persist_chrome_preferences(&mut ClientShellInput::default());
     let mut restored = attach(&profile);
     assert_eq!(restored.collapsed_endpoints, HashSet::from([id.clone()]));
+    restored.hits.machines[0].endpoint_id = ClientEndpointId::Local;
     assert!(restored.handle_endpoint_machine_click((0, 0), &mut ClientShellInput::default()));
-    assert!(attach(&profile).collapsed_endpoints.is_empty());
+    assert_eq!(
+        attach(&profile).collapsed_endpoints,
+        HashSet::from([id, ClientEndpointId::Local])
+    );
     std::fs::remove_file(path).unwrap();
 }
 

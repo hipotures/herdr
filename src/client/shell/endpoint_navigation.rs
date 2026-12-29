@@ -61,6 +61,15 @@ impl ClientShellState {
             if !self.collapsed_endpoints.remove(&endpoint_id) {
                 self.collapsed_endpoints.insert(endpoint_id.clone());
             }
+            let key = endpoint_id.storage_key();
+            let prefs = &mut self.config.preferences;
+            prefs.collapsed_machines.retain(|id| id != &key);
+            prefs.expanded_machines.retain(|id| id != &key);
+            if self.collapsed_endpoints.contains(&endpoint_id) {
+                prefs.collapsed_machines.push(key);
+            } else {
+                prefs.expanded_machines.push(key);
+            }
             self.persist_chrome_preferences(outcome);
             outcome.repaint = true;
             if !collapse_toggle && endpoint_id.is_local() {

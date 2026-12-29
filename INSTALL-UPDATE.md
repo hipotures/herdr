@@ -34,8 +34,8 @@ file paths. F5 instead copies a file immediately to the opposite directory.
 Read the [file browser instructions](docs/next/website/src/content/docs/connecting-machines.mdx#switch-between-machines)
 for limits. This workflow leaves the desktop clipboard unchanged.
 
-The desktop client also remembers collapsed machine rows across restarts.
-Collapse each machine once after installing this version.
+Local starts expanded and saved SSH machines start collapsed. The desktop
+client remembers each row you manually expand or collapse across reattaches.
 
 ## Send a file over an existing connection
 

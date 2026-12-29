@@ -67,7 +67,7 @@ Local opens immediately on startup without waiting for SSH connections. Selectin
 
 When a connection is lost, the last workspace and agent state remains visible but dimmed. That is cached information, not live state. Input and navigation into those cached panes stay disabled until a fresh connection and matching screen arrive. Reconnecting never takes selection away from the machine you are using.
 
-The client remembers which machine rows you collapse across detach, reattach and restart. It tracks saved machines by profile ID, so a rename keeps your choice.
+Local starts expanded. Saved SSH machines start collapsed. The client remembers manual changes for each machine across detach, reattach and restart, even if you rename it.
 
 **Files and clipboard on Linux.** Right-click a pane and choose **Files…** or press `prefix+F2`. The left panel starts in the pane's working directory when available. Choose a connected machine from either panel header or use `F6`. Switch panels with Tab. Open a directory with Enter and go up with Backspace. Use `F9` to refresh, `~` for home and `F4` for hidden entries.
 

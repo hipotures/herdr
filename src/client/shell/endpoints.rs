@@ -44,6 +44,23 @@ pub(crate) enum ClientEndpointFocusTarget {
 }
 
 impl ClientShellState {
+    /// Attach once. Later catalog refreshes keep the live sidebar as it is.
+    pub(crate) fn attach_endpoint_catalog(&mut self, profiles: &[SavedSshEndpoint]) {
+        self.set_endpoint_catalog(profiles);
+        for endpoint in &self.endpoints {
+            let id = &endpoint.endpoint_id;
+            if !id.is_local()
+                && !self
+                    .config
+                    .preferences
+                    .expanded_machines
+                    .contains(&id.storage_key())
+            {
+                self.collapsed_endpoints.insert(id.clone());
+            }
+        }
+    }
+
     pub(crate) fn set_endpoint_catalog(&mut self, profiles: &[SavedSshEndpoint]) {
         let mut next = Vec::with_capacity(profiles.len().saturating_add(1));
         let local = self
