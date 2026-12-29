@@ -1,4 +1,5 @@
 use super::*;
+use crate::client::received_files::{FileAction, FileOutcome};
 use std::time::{Duration, Instant};
 
 fn desktop() -> (ClientShellState, ClientEndpointId) {
@@ -22,7 +23,7 @@ fn click(shell: &mut ClientShellState, rect: Rect) {
     assert!(!rect.is_empty());
     let outcome = shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: rect.right() - 1,
+        column: rect.x + rect.width / 2,
         row: rect.y,
         modifiers: KeyModifiers::NONE,
     })]);
@@ -72,13 +73,13 @@ fn single_file_replaces_the_dot_until_a_successful_retry() {
     assert!(shell.take_received_copy().is_none());
     click(&mut shell, icon);
     assert!(shell.take_received_copy().is_none());
-    shell.finish_received_copy(false, Instant::now());
+    shell.finish_received_copy(FileOutcome::Failed, Instant::now());
     assert!(draw(&mut shell).contains("📋 1"));
     assert!(shell.collapsed_endpoints.contains(&remote));
     click(&mut shell, button);
     assert!(shell.take_received_copy().is_some());
     let now = Instant::now();
-    shell.finish_received_copy(true, now);
+    shell.finish_received_copy(FileOutcome::Copied, now);
     assert!(!shell.tick_received(now + Duration::from_secs(59)));
     assert!(draw(&mut shell).contains("📋 1"));
     assert!(shell.tick_received(now + Duration::from_secs(60)));
@@ -137,7 +138,7 @@ fn header_uses_only_the_right_border_and_keeps_real_filenames_private() {
         Some("/cache/2/01234567890123456789full.pdf".into())
     );
     let now = Instant::now();
-    shell.finish_received_copy(true, now);
+    shell.finish_received_copy(FileOutcome::Copied, now);
     assert!(draw(&mut shell).contains("📋 3"));
     assert!(shell.tick_received(now + Duration::from_secs(60)));
     assert!(draw(&mut shell).contains("📋 2"));
@@ -182,7 +183,7 @@ fn machine_icon_filters_while_header_keeps_the_whole_desktop_queue() {
         Some("/cache/2/two.md".into())
     );
     let now = Instant::now();
-    shell.finish_received_copy(true, now);
+    shell.finish_received_copy(FileOutcome::Copied, now);
     assert!(shell.tick_received(now + Duration::from_secs(60)));
     shell.set_endpoint_status(&remote, ClientEndpointStatus::WaitingForKey);
     draw(&mut shell);
@@ -226,7 +227,7 @@ fn long_list_handles_scroll_unicode_resize_and_cancellation() {
         Some("/cache/14/界界界界界界界界界界界14.md".into())
     );
     let now = Instant::now();
-    shell.finish_received_copy(true, now);
+    shell.finish_received_copy(FileOutcome::Copied, now);
     assert!(shell.tick_received(now + Duration::from_secs(60)));
     draw(&mut shell);
     click(&mut shell, button);
@@ -278,7 +279,7 @@ fn batch_uses_the_open_selection_and_new_arrivals_never_inherit_its_deadline() {
         click(&mut shell, rect);
         assert!(shell.overlay.is_none());
         let request = shell.take_received_copy().unwrap();
-        assert_eq!(request.zip, zip);
+        assert_eq!(request.action == FileAction::Zip, zip);
         assert_eq!(
             request.paths,
             [
@@ -287,7 +288,7 @@ fn batch_uses_the_open_selection_and_new_arrivals_never_inherit_its_deadline() {
             ]
         );
         send(&mut shell, &remote, "/cache/4/d.md", true);
-        shell.finish_received_copy(true, now);
+        shell.finish_received_copy(FileOutcome::Copied, now);
         let text = open_queue(&mut shell);
         assert!(text.contains("All (4)") && !text.contains('✓'), "{text}");
         let buffer = shell.compose(110, 30).unwrap().to_ratatui_buffer().unwrap();
@@ -309,7 +310,7 @@ fn batch_uses_the_open_selection_and_new_arrivals_never_inherit_its_deadline() {
         let rect = shell.hits.received_batch[1];
         click(&mut shell, rect);
         let remaining = shell.take_received_copy().unwrap();
-        assert!(remaining.zip);
+        assert_eq!(remaining.action, FileAction::Zip);
         assert!(remaining.paths[0].ends_with("c.md") && remaining.paths[1].ends_with("d.md"));
     }
 }
@@ -328,18 +329,18 @@ fn browsing_and_failed_copy_do_not_arm_timers_and_retry_extends_only_one_file() 
     assert!(!shell.tick_received(now + Duration::from_secs(90)));
     open_queue(&mut shell);
     shell.received_key(KeyCode::Char('z'), &mut outcome);
-    assert!(shell.take_received_copy().unwrap().zip);
-    shell.finish_received_copy(false, now);
+    assert!(shell.take_received_copy().unwrap().action == FileAction::Zip);
+    shell.finish_received_copy(FileOutcome::Failed, now);
     assert!(!shell.tick_received(now + Duration::from_secs(90)));
     open_queue(&mut shell);
     shell.received_key(KeyCode::Char('a'), &mut outcome);
     assert_eq!(shell.take_received_copy().unwrap().paths.len(), 2);
-    shell.finish_received_copy(true, now);
+    shell.finish_received_copy(FileOutcome::Copied, now);
     open_queue(&mut shell);
     let first = shell.hits.received_rows[0].0;
     click(&mut shell, first);
     assert_eq!(shell.take_received_copy().unwrap().paths.len(), 1);
-    shell.finish_received_copy(true, now + Duration::from_secs(40));
+    shell.finish_received_copy(FileOutcome::Copied, now + Duration::from_secs(40));
     assert!(shell.tick_received(now + Duration::from_secs(60)));
     assert!(draw(&mut shell).contains("📋 1"));
     assert!(!shell.tick_received(now + Duration::from_secs(99)));
@@ -371,6 +372,37 @@ fn batch_from_machine_excludes_other_sources() {
     let zip = shell.hits.received_batch[1];
     click(&mut shell, zip);
     let selection = shell.take_received_copy().unwrap();
-    assert!(selection.zip && selection.paths.len() == 2);
+    assert!(selection.action == FileAction::Zip && selection.paths.len() == 2);
     assert!(selection.paths.iter().all(|p| !p.ends_with("local.md")));
+}
+
+#[test]
+fn download_arrow_is_separate_from_copy_and_has_the_same_retry_window() {
+    let (mut shell, remote) = desktop();
+    shell.config.clipboard_toast_enabled = true;
+    let now = Instant::now();
+    for path in ["/cache/1/a.md", "/cache/2/b.md"] {
+        send(&mut shell, &remote, path, true);
+    }
+    let text = open_queue(&mut shell);
+    assert!(text.contains("│ ↓ "), "{text}");
+    let row = shell.hits.received_rows[1].0;
+    click(&mut shell, Rect::new(row.right() - 2, row.y, 1, 1));
+    let req = shell.take_received_copy().unwrap();
+    assert_eq!(req.action, FileAction::Download);
+    assert_eq!(req.paths.len(), 1);
+    assert!(req.paths[0].ends_with("b.md"));
+    shell.finish_received_copy(
+        FileOutcome::Saved("/home/demo/Downloads/b (2).md".into()),
+        now,
+    );
+    assert!(shell
+        .copy_feedback
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("b (2).md"));
+    assert!(!shell.tick_received(now + Duration::from_secs(59)));
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
+    assert_eq!(shell.received.count(), 1);
 }

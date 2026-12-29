@@ -92,14 +92,8 @@ fn unique_name(path: &Path, used: &mut HashSet<String>) -> io::Result<String> {
     if used.insert(name.to_lowercase()) {
         return Ok(name);
     }
-    let (stem, ext) = name
-        .rfind('.')
-        .filter(|&i| name.len() - i < 240)
-        .map_or((name.as_str(), ""), |i| name.split_at(i));
     for n in 2.. {
-        let suffix = format!(" ({n}){ext}");
-        let stem = &stem[..stem.floor_char_boundary(255 - suffix.len())];
-        let candidate = format!("{stem}{suffix}");
+        let candidate = super::files::numbered_name(&name, n);
         if used.insert(candidate.to_lowercase()) {
             return Ok(candidate);
         }

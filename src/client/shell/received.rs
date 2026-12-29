@@ -3,7 +3,7 @@
 //! focused pane. No clipboard operation here ever sends a path to a PTY.
 use super::render::{display_width, panel, put_text};
 use super::*;
-use crate::client::received_files::{CopyRequest, RETRY_WINDOW};
+use crate::client::received_files::{CopyRequest, FileAction, FileOutcome, RETRY_WINDOW};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -174,9 +174,9 @@ impl ClientShellState {
         true
     }
 
-    fn request_copy(&mut self, paths: Vec<PathBuf>, zip: bool) {
+    fn request_copy(&mut self, paths: Vec<PathBuf>, action: FileAction) {
         if self.received.copying.is_none() {
-            self.received.copying = Some(CopyRequest { paths, zip });
+            self.received.copying = Some(CopyRequest { paths, action });
             self.received.requested = true;
         }
     }
@@ -188,15 +188,20 @@ impl ClientShellState {
         self.received.copying.clone()
     }
 
-    pub(crate) fn finish_received_copy(&mut self, copied: bool, now: Instant) {
+    pub(crate) fn finish_received_copy(&mut self, result: FileOutcome, now: Instant) {
         let Some(request) = self.received.copying.take() else {
             return;
         };
         let queue = &mut self.received;
-        let message = match (request.zip, request.paths.as_slice()) {
-            (true, files) => format!("Copied ZIP · {} files", files.len()),
-            (_, [path]) => format!("Copied file · {}", name(path)),
-            (_, files) => format!("Copied {} files", files.len()),
+        let copied = !matches!(result, FileOutcome::Failed);
+        let message = match result {
+            FileOutcome::Saved(path) => format!("Saved · {}", path.display()),
+            FileOutcome::Copied => match (request.action, request.paths.as_slice()) {
+                (FileAction::Zip, files) => format!("Copied ZIP · {} files", files.len()),
+                (_, [path]) => format!("Copied file · {}", name(path)),
+                (_, files) => format!("Copied {} files", files.len()),
+            },
+            FileOutcome::Failed => String::new(),
         };
         for path in request.paths {
             if copied {
@@ -208,6 +213,10 @@ impl ClientShellState {
         queue.next_expiry = queue.expires.values().copied().min();
         if copied {
             self.show_clipboard_feedback(now, format!("{message} · retry for 60s"));
+        } else if request.action == FileAction::Download {
+            self.set_endpoint_error(
+                "Save failed. Check Downloads permissions and disk space, then retry.",
+            );
         } else {
             self.set_endpoint_error(
                 "Copy failed. Check files, disk space and clipboard, then retry.",
@@ -232,7 +241,7 @@ impl ClientShellState {
             .map(|(_, path)| path.clone())
             .collect();
         if paths.len() == 1 && !force_menu {
-            self.request_copy(paths, false);
+            self.request_copy(paths, FileAction::Copy);
         } else if !paths.is_empty() {
             self.hits.received_rows.clear();
             self.hits.received_batch = Default::default();
@@ -259,15 +268,22 @@ impl ClientShellState {
             KeyCode::Char(c @ ('a' | 'A' | 'z' | 'Z')) if menu.paths.len() > 1 => {
                 let paths = std::mem::take(&mut menu.paths);
                 self.overlay = None;
-                self.request_copy(paths, matches!(c, 'z' | 'Z'));
+                self.request_copy(
+                    paths,
+                    if matches!(c, 'z' | 'Z') {
+                        FileAction::Zip
+                    } else {
+                        FileAction::Copy
+                    },
+                );
             }
-            KeyCode::Enter | KeyCode::Delete => {
+            KeyCode::Enter | KeyCode::Delete | KeyCode::Char('d' | 'D') => {
                 let path = menu.paths.remove(menu.selected);
                 self.overlay = None;
-                if key == KeyCode::Enter {
-                    self.request_copy(vec![path], false);
-                } else {
-                    self.received.remove(&path);
+                match key {
+                    KeyCode::Enter => self.request_copy(vec![path], FileAction::Copy),
+                    KeyCode::Delete => self.received.remove(&path),
+                    _ => self.request_copy(vec![path], FileAction::Download),
                 }
             }
             _ => return,
@@ -316,10 +332,21 @@ impl ClientShellState {
                     }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         self.received_key(
-                            if row.is_some() {
-                                KeyCode::Enter
-                            } else {
-                                KeyCode::Esc
+                            match row {
+                                Some((rect, _))
+                                    if download_button(*rect)
+                                        .is_some_and(|r| contains(r, point)) =>
+                                {
+                                    KeyCode::Char('d')
+                                }
+                                Some((rect, _))
+                                    if download_button(*rect)
+                                        .is_some_and(|r| point.0 + 1 == r.x) =>
+                                {
+                                    return true
+                                }
+                                Some(_) => KeyCode::Enter,
+                                None => KeyCode::Esc,
                             },
                             outcome,
                         );
@@ -390,6 +417,10 @@ fn short_name(name: &str) -> String {
     label
 }
 
+fn download_button(row: Rect) -> Option<Rect> {
+    (row.width >= 9).then(|| Rect::new(row.right() - 3, row.y, 3, 1))
+}
+
 impl Picker {
     pub(super) fn draw(
         &self,
@@ -399,7 +430,7 @@ impl Picker {
         queue: &Received,
     ) -> Rect {
         let screen = b.area;
-        let width = (NAME_WIDTH + 6).min(screen.width);
+        let width = (NAME_WIDTH + 10).min(screen.width);
         let batch = self.paths.len() > 1 && width >= 18 && screen.height >= 6;
         let height =
             (self.paths.len().min(MENU_ROWS) as u16 + if batch { 4 } else { 2 }).min(screen.height);
@@ -485,12 +516,25 @@ impl Picker {
             } else {
                 base
             };
-            b.set_style(rect, style);
+            let mut label = rect;
+            if let Some(button) = download_button(rect) {
+                label.width -= 4;
+                put_text(b, button.x - 1, rect.y, 1, "│", base.fg(palette.overlay1));
+                put_text(
+                    b,
+                    button.x,
+                    rect.y,
+                    button.width,
+                    " ↓ ",
+                    base.fg(palette.accent).add_modifier(Modifier::BOLD),
+                );
+            }
+            b.set_style(label, style);
             put_text(
                 b,
                 rect.x.saturating_add(1),
                 rect.y,
-                rect.width.saturating_sub(2),
+                label.width.saturating_sub(2),
                 &short_name(name(path)),
                 style,
             );

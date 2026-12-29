@@ -157,7 +157,9 @@ The desktop client keeps a queue of received files until it exits. Click **📋*
 
 Choose **All** (A) to copy the listed files together, or **ZIP** (Z) for one archive. Both use the list captured when the menu opened. Reopen it to include newer files. Some destinations, including Firefox on Linux, may accept only the first file.
 
-After a successful manual copy, each chosen file stays green for 60 seconds. Another copy resets the timer for those files only. New arrivals wait in the queue without replacing the clipboard during this time. Browsing never starts a timer. Expiry removes only the queue entry. Right-click the icon and press Delete to forget a file immediately.
+Click **↓** beside a file or press **D** to save a copy in the desktop Downloads folder without changing the clipboard. Herdr uses the XDG download directory, falling back to ~/Downloads. Existing names receive a numbered suffix. Right-click the icon to open the menu for a single file.
+
+After a successful manual copy or save, each chosen file stays green for 60 seconds. Another copy resets the timer for those files only. New arrivals wait in the queue without replacing the clipboard during this time. Browsing never starts a timer. Expiry removes only the queue entry. Right-click the icon and press Delete to forget a file immediately.
 
 The desktop creates ZIPs in `/tmp/herdr-zips-<euid>/`. This private cache holds up to 512 archives or 1 GiB. Creating another ZIP removes archives at least 24 hours old.
 

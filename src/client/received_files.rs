@@ -12,7 +12,20 @@ pub(crate) const RETRY_WINDOW: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CopyRequest {
     pub(crate) paths: Vec<PathBuf>,
-    pub(crate) zip: bool,
+    pub(crate) action: FileAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileAction {
+    Copy,
+    Zip,
+    Download,
+}
+
+pub(crate) enum FileOutcome {
+    Copied,
+    Saved(PathBuf),
+    Failed,
 }
 
 // The receive worker can outlive a change of endpoint. Serialize only the
@@ -224,7 +237,18 @@ impl Inbox {
     ) -> Option<ClientLoopEvent> {
         let clipboard = self.clipboard.clone();
         crate::thread_spawn::spawn_named("file-clipboard", move || {
-            let copied = if request.zip {
+            if request.action == FileAction::Download {
+                let result = match crate::platform::save_download(&request.paths[0]) {
+                    Ok(path) => FileOutcome::Saved(path),
+                    Err(err) => {
+                        tracing::warn!(%err, "could not save download");
+                        FileOutcome::Failed
+                    }
+                };
+                let _ = events.blocking_send(ClientLoopEvent::FileRestored(result));
+                return;
+            }
+            let copied = if request.action == FileAction::Zip {
                 crate::platform::copy_file_zip(&request.paths, |zip| {
                     clipboard.explicit(|| {
                         crate::platform::write_clipboard_files(std::slice::from_ref(zip))
@@ -241,12 +265,16 @@ impl Inbox {
                     .all(|p| p.symlink_metadata().is_ok_and(|meta| meta.is_file()))
                     && clipboard.explicit(|| crate::platform::write_clipboard_files(&request.paths))
             };
-            let _ = events.blocking_send(ClientLoopEvent::FileRestored(copied));
+            let _ = events.blocking_send(ClientLoopEvent::FileRestored(if copied {
+                FileOutcome::Copied
+            } else {
+                FileOutcome::Failed
+            }));
         })
         .err()
         .map(|err| {
             tracing::warn!(%err, "could not start desktop clipboard worker");
-            ClientLoopEvent::FileRestored(false)
+            ClientLoopEvent::FileRestored(FileOutcome::Failed)
         })
     }
 }

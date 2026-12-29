@@ -61,6 +61,8 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate-flate
 # logind's delay inhibitor lets the server save before host shutdown kills panes.
 zbus = { version = "5.19", default-features = false, features = ["tokio"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+dirs = { version = "6", default-features = false }
+tempfile = { version = "3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # UTF-16 SDDL input for interprocess security descriptors.

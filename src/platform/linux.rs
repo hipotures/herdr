@@ -29,7 +29,7 @@ mod config_file_tests;
 mod archive;
 mod files;
 pub(crate) use archive::copy_file_zip;
-pub(crate) use files::{file_receive_root, write_clipboard_files};
+pub(crate) use files::{file_receive_root, save_download, write_clipboard_files};
 
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;

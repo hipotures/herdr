@@ -59,6 +59,58 @@ fn temporary_root(kind: &str, uid: u32) -> io::Result<PathBuf> {
     ensure_root(base.join(format!("herdr-{kind}-{uid}")), uid)
 }
 
+pub(crate) fn save_download(source: &Path) -> io::Result<PathBuf> {
+    let dir = dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|p| p.join("Downloads")))
+        .filter(|dir| dir.is_absolute())
+        .ok_or_else(|| io::Error::other("No Downloads directory"))?;
+    fs::create_dir_all(&dir)?;
+    save_into(source, &dir)
+}
+
+// Copy once on the destination filesystem. Publish the completed file without
+// replacing a previous download, even if another program creates it mid-copy.
+fn save_into(source: &Path, dir: &Path) -> io::Result<PathBuf> {
+    use std::io::Read;
+    let name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| crate::file_transfer::valid_name(s))
+        .ok_or_else(|| io::Error::other("Invalid file name"))?;
+    let input = crate::platform::open_file_for_transfer(source)?;
+    let meta = input.metadata()?;
+    if !meta.is_file() || meta.len() > crate::file_transfer::MAX_BYTES {
+        return Err(io::Error::other("Invalid received file"));
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    if io::copy(&mut input.take(meta.len() + 1), &mut tmp)? != meta.len() {
+        return Err(io::Error::other("File changed during save"));
+    }
+    tmp.as_file().sync_all()?;
+    for n in 1..=10_000 {
+        let path = dir.join(numbered_name(name, n));
+        match tmp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => tmp = err.file,
+            Err(err) => return Err(err.error),
+        }
+    }
+    Err(io::Error::other("Too many files with the same name"))
+}
+
+pub(super) fn numbered_name(name: &str, n: usize) -> String {
+    if n == 1 {
+        return name.to_owned();
+    }
+    let (stem, ext) = name
+        .rfind('.')
+        .filter(|&i| name.len() - i < 240)
+        .map_or((name, ""), |i| name.split_at(i));
+    let suffix = format!(" ({n}){ext}");
+    let stem = &stem[..stem.floor_char_boundary(255 - suffix.len())];
+    format!("{stem}{suffix}")
+}
+
 fn file_uri_list(path: &Path) -> Vec<u8> {
     let mut bytes = b"file://".to_vec();
     const HEX: &[u8] = b"0123456789ABCDEF";
@@ -147,6 +199,26 @@ mod tests {
             file_uri_list(Path::new("/tmp/ż 100%/#?+~.pdf")),
             b"file:///tmp/%C5%BC%20100%25/%23%3F%2B~.pdf\r\n"
         );
+    }
+
+    #[test]
+    fn save_preserves_existing_files_symlinks_and_the_cached_copy() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("Pobrane");
+        fs::create_dir(&dir).unwrap();
+        let source = scratch.path().join("żółty raport.md");
+        let taken = dir.join("żółty raport.md");
+        fs::write(&source, b"received").unwrap();
+        fs::write(&taken, b"untouched").unwrap();
+        symlink(&taken, dir.join("żółty raport (2).md")).unwrap();
+        let saved = save_into(&source, &dir).unwrap();
+        assert_eq!(saved, dir.join("żółty raport (3).md"));
+        assert_eq!(fs::read(&saved).unwrap(), b"received");
+        assert_eq!(fs::read(&source).unwrap(), b"received");
+        assert_eq!(fs::read(&taken).unwrap(), b"untouched");
+        assert!(save_into(&dir.join("żółty raport (2).md"), &dir).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        assert!(numbered_name(&"ż".repeat(127), 63).len() <= 255);
     }
 
     #[test]

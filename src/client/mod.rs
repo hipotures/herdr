@@ -1032,9 +1032,9 @@ async fn run_client_loop(
                     received_files::present_file_update(&mut state);
                 }
             }
-            ClientLoopEvent::FileRestored(copied) => {
+            ClientLoopEvent::FileRestored(result) => {
                 if let Some(shell) = state.shell.as_mut() {
-                    shell.finish_received_copy(copied, now);
+                    shell.finish_received_copy(result, now);
                 }
                 received_files::present_file_update(&mut state);
             }

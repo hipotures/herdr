@@ -466,6 +466,13 @@ pub(crate) fn file_receive_supported() -> bool {
 }
 
 #[cfg(not(target_os = "linux"))]
+pub(crate) fn save_download(_path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::Error::other(
+        "saving received files requires a Linux desktop",
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn file_receive_root() -> std::io::Result<std::path::PathBuf> {
     Err(std::io::Error::other(
         "receiving files requires a Linux desktop",
