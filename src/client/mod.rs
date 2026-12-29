@@ -2361,9 +2361,12 @@ async fn run_client_loop(
                                     .is_some_and(|s| s.background_file_requests())
                             {
                                 if let Some(shell) = state.shell.as_mut() {
-                                    let mut outcome =
-                                        shell.receive_files_reply(&endpoint_id, generation, &data);
-                                    outcome.repaint &= foreground && shell.file_view_visible();
+                                    let outcome = shell.receive_files_reply(
+                                        &endpoint_id,
+                                        generation,
+                                        &data,
+                                        foreground,
+                                    );
                                     let frame = outcome
                                         .repaint
                                         .then(|| {

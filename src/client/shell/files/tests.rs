@@ -100,10 +100,10 @@ impl Fixture {
         assert!(data.len() <= LIMIT);
         let wrong = self
             .state
-            .receive_files_reply(&endpoint_id, generation + 1, &data);
+            .receive_files_reply(&endpoint_id, generation + 1, &data, true);
         assert!(wrong.actions.is_empty() && wrong.requests.is_empty() && !wrong.repaint);
         self.state
-            .receive_files_reply(&endpoint_id, generation, &data)
+            .receive_files_reply(&endpoint_id, generation, &data, true)
     }
 
     fn open(&mut self) {
@@ -155,6 +155,7 @@ fn clipboard_is_bounded_deduplicated_and_checked_before_same_machine_paste() {
         matches!(check,ClientShellAction::FileRequest{ref request,..} if matches!(request.op,Operation::Check(_)))
     );
     let paste = f.respond(check);
+    assert!(paste.repaint, "erase the menu after a local paste");
     let [ClientMessage::ClientShellPaneInput { pane_id, events }] = paste.requests.as_slice()
     else {
         panic!("single paste")
@@ -201,6 +202,8 @@ fn clipboard_relays_binary_chunks_to_selected_machine_only_on_paste() {
         );
         out = f.respond(action);
     }
+    assert!(out.repaint, "erase the menu after a remote paste");
+    assert!(f.state.overlay.is_none());
     assert_eq!(fs::read(f.root.join("out/paper.pdf")).unwrap(), data);
     assert!(
         matches!(out.requests.as_slice(),[ClientMessage::ClientShellPaneInput{events,..}] if matches!(events.as_slice(),[ClientPaneInputEvent::Paste(path)] if path.ends_with("/out/paper.pdf")))
@@ -526,7 +529,7 @@ fn fixed_directory_copy_finishes_in_background_but_paste_cannot_follow_focus() {
     assert!(f.state.activate_endpoint_projection(&f.remote));
     let stage = f.respond(read).actions.pop().unwrap();
     let listing = f.respond(stage).actions.pop().unwrap();
-    f.respond(listing);
+    assert!(!f.respond(listing).repaint);
     assert_eq!(fs::read(f.root.join("out/one.md")).unwrap(), b"one");
     assert_eq!(f.state.files.panels[1].last(), 1);
     f.menu(ClientContextMenuAction::Clipboard);

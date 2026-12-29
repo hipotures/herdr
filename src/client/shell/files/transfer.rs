@@ -209,11 +209,6 @@ impl ClientShellState {
         self.files.copying() || (self.files.owner.is_some() && self.files.transfer.is_none())
     }
 
-    pub(crate) fn file_view_visible(&self) -> bool {
-        matches!(self.overlay, Some(ClientShellOverlay::Files))
-            || self.visible_file_area().is_some()
-    }
-
     pub(crate) fn tick_files(&mut self, now: Instant) -> bool {
         if !matches!(self.overlay, Some(ClientShellOverlay::Files))
             && !self.background_file_requests()
@@ -242,14 +237,28 @@ impl ClientShellState {
         endpoint: &ClientEndpointId,
         generation: u64,
         data: &str,
+        foreground: bool,
+    ) -> ClientShellInput {
+        // The last reply removes the menu and clears its hit map. Decide
+        // whether to repaint while we still know what was on screen.
+        let menu = foreground && matches!(self.overlay, Some(ClientShellOverlay::Files));
+        if data.len() > LIMIT || (!menu && !self.background_file_requests()) {
+            return ClientShellInput::default();
+        }
+        let visible =
+            menu || (foreground && (self.browsing_files() || self.visible_file_area().is_some()));
+        let mut out = self.apply_files_reply(endpoint, generation, data);
+        out.repaint &= visible;
+        out
+    }
+
+    fn apply_files_reply(
+        &mut self,
+        endpoint: &ClientEndpointId,
+        generation: u64,
+        data: &str,
     ) -> ClientShellInput {
         let mut out = ClientShellInput::default();
-        if data.len() > LIMIT
-            || !matches!(self.overlay, Some(ClientShellOverlay::Files))
-                && !self.background_file_requests()
-        {
-            return out;
-        }
         let Ok(Response { id, result }) = serde_json::from_str(data) else {
             return out;
         };
