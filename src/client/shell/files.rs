@@ -1,4 +1,4 @@
-//! Session-local file browser. A clipboard item is a reference, never file contents.
+//! Session-local file browser. Path history and the desktop file queue are separate.
 use super::*;
 use crate::file_transfer::{
     browser::{
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 mod transfer;
 mod view;
-use transfer::Transfer;
+use transfer::{QueueAction, Transfer};
 use view::Hits;
 
 const HISTORY: usize = 5;
@@ -121,6 +121,9 @@ pub(super) struct Files {
     picker: Option<Picker>,
     panels: [Panel; 2],
     active: usize,
+    // Preserve the directory, pagination and cursor underneath this panel.
+    queue_side: Option<usize>,
+    queue_cursor: usize,
     history: VecDeque<Item>,
     clipboard: Option<usize>,
     parent: Option<ClientContextMenuOverlay>,
@@ -132,6 +135,21 @@ pub(super) struct Files {
 }
 
 impl Files {
+    fn queue_active(&self) -> bool {
+        self.queue_side == Some(self.active)
+    }
+
+    pub(super) fn queue_row(&self, len: usize) -> usize {
+        self.queue_cursor.min(len.saturating_sub(1))
+    }
+
+    pub(super) fn queue_removed(&mut self, index: usize, len: usize) {
+        if index < self.queue_cursor {
+            self.queue_cursor -= 1;
+        }
+        self.queue_cursor = self.queue_row(len);
+    }
+
     fn request(&mut self, machine: &Machine, op: Operation, out: &mut ClientShellInput) -> Pending {
         self.next_id += 1;
         let id = self.next_id;
@@ -154,7 +172,7 @@ impl Files {
         panel.pending = None;
         panel.error = None;
         let Some(machine) = panel.machine.clone() else {
-            panel.error = Some("Offline · F6 to switch machine".into());
+            panel.error = Some("Offline · F7 to switch machine".into());
             return;
         };
         let op = Operation::List {
@@ -356,6 +374,8 @@ impl ClientShellState {
                 self.file_machine(&ClientEndpointId::Local)
             };
             self.files.active = 0;
+            self.files.queue_side = None;
+            self.files.queue_cursor = 0;
             self.files.panels = [
                 Panel {
                     machine: target,
@@ -405,7 +425,12 @@ impl ClientShellState {
                 let side = self.files.active;
                 if self.file_machine(&machine.id).as_ref() != Some(&machine) {
                     self.files.message = "Machine disconnected. Open the list again.".into();
-                } else if self.files.panels[side].machine.as_ref() != Some(&machine) {
+                    return;
+                }
+                if self.files.queue_active() {
+                    self.files.queue_side = None;
+                }
+                if self.files.panels[side].machine.as_ref() != Some(&machine) {
                     self.files.panels[side] = Panel {
                         machine: Some(machine),
                         ..Default::default()
@@ -478,34 +503,63 @@ impl ClientShellState {
         }
         if key == KeyCode::F(8) || (key == KeyCode::Char('v') && modifiers == KeyModifiers::CONTROL)
         {
-            if let Err(why) = self.paste_received(out) {
+            if let Err(why) = self.paste_received(QueueAction::PasteAll, out) {
                 self.files.message = why.into();
             }
             return;
         }
         let side = self.files.active;
-        let panel = &mut self.files.panels[side];
+        let queue = self.files.queue_active();
+        let count = self.received.count();
         let page = self.files.hits.rows[side].height.max(1) as usize;
+        let (cursor, last) = if queue {
+            self.files.queue_cursor = self.files.queue_row(count);
+            (&mut self.files.queue_cursor, count.saturating_sub(1))
+        } else {
+            let panel = &mut self.files.panels[side];
+            let last = panel.last();
+            (&mut panel.cursor, last)
+        };
         match key {
             KeyCode::Tab | KeyCode::BackTab => self.files.active ^= 1,
             KeyCode::Left => self.files.active = 0,
             KeyCode::Right => self.files.active = 1,
-            KeyCode::Up => panel.cursor = panel.cursor.saturating_sub(1),
-            KeyCode::Down => panel.cursor = (panel.cursor + 1).min(panel.last()),
-            KeyCode::PageUp => panel.cursor = panel.cursor.saturating_sub(page),
-            KeyCode::PageDown => panel.cursor = (panel.cursor + page).min(panel.last()),
-            KeyCode::Home => panel.cursor = 0,
-            KeyCode::End => panel.cursor = panel.last(),
+            KeyCode::Up => *cursor = cursor.saturating_sub(1),
+            KeyCode::Down => *cursor = (*cursor + 1).min(last),
+            KeyCode::PageUp => *cursor = cursor.saturating_sub(page),
+            KeyCode::PageDown => *cursor = (*cursor + page).min(last),
+            KeyCode::Home => *cursor = 0,
+            KeyCode::End => *cursor = last,
+            KeyCode::F(2) => self.files.queue_side = (!queue).then_some(side),
+            KeyCode::F(7) => self.pick_file_machine(side),
+            KeyCode::F(5 | 6) if queue => {
+                let action = if key == KeyCode::F(5) {
+                    QueueAction::Copy(*cursor)
+                } else {
+                    QueueAction::Move(*cursor)
+                };
+                if let Err(why) = self.paste_received(action, out) {
+                    self.files.message = why.into();
+                }
+            }
+            KeyCode::Backspace if queue => self.files.queue_side = None,
+            _ if queue => {}
+            KeyCode::F(5) if self.files.queue_side.is_some() => {
+                if let Err(why) = self.copy_to_queue(out) {
+                    self.files.message = why.into();
+                }
+            }
+            KeyCode::F(6) => self.files.message = "F6 Move is available only from 📋".into(),
             KeyCode::Backspace => {
-                panel.cursor = 0;
+                self.files.panels[side].cursor = 0;
                 self.files.enter(out);
             }
             KeyCode::Enter if !modifiers.contains(KeyModifiers::SHIFT) => self.files.enter(out),
-            KeyCode::Enter | KeyCode::F(2) | KeyCode::Char(' ') => self.files.remember(),
+            KeyCode::Enter | KeyCode::Char(' ') => self.files.remember(),
             KeyCode::F(5) => self.start_file_transfer(None, out),
-            KeyCode::F(6) => self.pick_file_machine(side),
             KeyCode::Char('~') => self.files.navigate(None, out),
             KeyCode::F(4) | KeyCode::Char('.') | KeyCode::F(9) => {
+                let panel = &mut self.files.panels[side];
                 if key != KeyCode::F(9) {
                     panel.hidden = !panel.hidden;
                 }
@@ -578,7 +632,12 @@ impl ClientShellState {
                 .iter()
                 .position(|rect| contains(*rect, point))
             {
-                self.pick_file_machine(side);
+                if self.files.queue_side == Some(side) {
+                    self.files.active = side;
+                    self.files.queue_side = None;
+                } else {
+                    self.pick_file_machine(side);
+                }
                 out.repaint = true;
                 return;
             }
@@ -629,6 +688,13 @@ impl ClientShellState {
                     if left {
                         self.start_file_transfer(Some(row), out);
                     }
+                }
+            } else if self.files.queue_side == Some(side) {
+                if left {
+                    if row < self.received.count() {
+                        self.files.queue_cursor = row;
+                    }
+                    out.repaint = true;
                 }
             } else if left && row <= self.files.panels[side].last() {
                 self.files.panels[side].cursor = row;

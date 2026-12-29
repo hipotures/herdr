@@ -38,9 +38,21 @@ impl Received {
         self.sources.contains(id)
     }
 
+    pub(super) fn file_row(&self, index: usize) -> Option<(&str, Option<u64>, bool)> {
+        let (_, path, stamp) = self.entries.get(index)?;
+        Some((
+            name(path),
+            stamp.as_ref().map(|s| s.size),
+            self.expires.contains_key(path),
+        ))
+    }
+
     /// Freeze just the files which existed at the time of the explicit paste.
     /// Source identity is checked again by the local files service before read.
-    pub(super) fn take_paste_snapshot(&mut self) -> Result<VecDeque<FileSelection>, &'static str> {
+    pub(super) fn take_paste_snapshot(
+        &mut self,
+        only: Option<usize>,
+    ) -> Result<VecDeque<FileSelection>, &'static str> {
         if self.copying.is_some() {
             return Err("File action still in progress");
         }
@@ -50,7 +62,9 @@ impl Received {
         let items = self
             .entries
             .iter()
-            .map(|(_, p, stamp)| {
+            .enumerate()
+            .filter(|(index, _)| only.is_none_or(|selected| selected == *index))
+            .map(|(_, (_, p, stamp))| {
                 let path = p
                     .to_str()
                     .filter(|s| safe_path(s))
@@ -65,15 +79,11 @@ impl Received {
             .collect::<Result<VecDeque<_>, &'static str>>()?;
         // Never time out an in-flight batch. Cancellation and errors leave
         // every unacknowledged item in the queue, ready for another attempt.
-        self.expires.clear();
-        self.next_expiry = None;
+        for item in &items {
+            self.expires.remove(Path::new(&item.path));
+        }
+        self.next_expiry = self.expires.values().copied().min();
         Ok(items)
-    }
-
-    pub(super) fn remove(&mut self, path: &Path) {
-        self.entries.retain(|(_, file, _)| file != path);
-        self.expires.remove(path);
-        self.refresh();
     }
 
     fn refresh(&mut self) {
@@ -153,6 +163,15 @@ impl Received {
 }
 
 impl ClientShellState {
+    pub(super) fn remove_received(&mut self, path: &Path) {
+        if let Some(index) = self.received.entries.iter().position(|(_, p, _)| p == path) {
+            self.received.entries.remove(index);
+            self.files.queue_removed(index, self.received.count());
+            self.received.expires.remove(path);
+            self.received.refresh();
+        }
+    }
+
     pub(crate) fn remember_received_file(
         &mut self,
         source: ClientEndpointId,
@@ -169,6 +188,7 @@ impl ClientShellState {
         let queue = &mut self.received;
         if queue.entries.len() >= crate::file_transfer::receive::MAX_FILES {
             if let Some((_, old, _)) = queue.entries.pop_front() {
+                self.files.queue_removed(0, queue.entries.len());
                 queue.expires.remove(&old);
                 queue.refresh();
             }
@@ -186,7 +206,13 @@ impl ClientShellState {
             return false;
         }
         let expired = |path: &PathBuf| queue.expires.get(path).is_some_and(|t| *t <= now);
-        queue.entries.retain(|(_, path, _)| !expired(path));
+        // Preserve the selected file as earlier timed entries disappear.
+        for index in (0..queue.entries.len()).rev() {
+            if expired(&queue.entries[index].1) {
+                queue.entries.remove(index);
+                self.files.queue_removed(index, queue.entries.len());
+            }
+        }
         if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
             let selected = menu.paths[menu.selected].clone();
             menu.paths.retain(|path| !expired(path));
@@ -316,7 +342,7 @@ impl ClientShellState {
                 self.overlay = None;
                 match key {
                     KeyCode::Enter => self.request_copy(vec![path], FileAction::Copy),
-                    KeyCode::Delete => self.received.remove(&path),
+                    KeyCode::Delete => self.remove_received(&path),
                     _ => self.request_copy(vec![path], FileAction::Download),
                 }
             }

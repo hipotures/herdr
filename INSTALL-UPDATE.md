@@ -23,9 +23,9 @@ Switching branches does not update a running server.
 ## Browse and paste files between panes
 
 Update the Linux desktop client and both participating Herdr servers. Right-click
-a pane and choose **Files…** or press the Herdr prefix followed by F2. Use F6
-or click a panel header to select a connected machine. Tab switches panels.
-Shift+Enter or F2 adds a file reference to Herdr's own clipboard.
+a pane and choose **Files…** or press the Herdr prefix followed by F2. Use F7
+or click a directory panel header to select a connected machine. Tab switches
+panels. Shift+Enter or Space adds a file reference to the path history.
 Files stays inside the pane where you opened it. Click another pane, tab,
 machine or agent and return to resume browsing. Prefix followed by z toggles
 pane zoom. Esc closes Files. Opening Files in a different pane replaces the
@@ -38,10 +38,20 @@ file paths. F5 instead copies a file immediately to the opposite directory.
 Read the [file browser instructions](docs/next/website/src/content/docs/connecting-machines.mdx#switch-between-machines)
 for limits. This workflow leaves the desktop clipboard unchanged.
 
-In Files, press F8 or Ctrl+V to paste all files from the **📋** received
-queue into the active directory. Each confirmed save removes just that entry.
-A collision or failure stops the batch. Existing files, later arrivals and
-unsaved items stay intact. This action leaves the desktop clipboard alone.
+Inside Files, **F2 Clipboard** shows the **📋** queue in the active panel.
+Press F2 again to return to the same folder and selection. The queue holds
+desktop copies of files and is separate from the five recent paths.
+
+| Key | Action |
+| --- | --- |
+| F5 Copy | Copy to the opposite panel. Copying into 📋 takes a private desktop snapshot. Copying out keeps the entry and cancels its expiry timer. |
+| F6 Move | From 📋 only, save the selected file in the opposite directory and remove its entry after confirmation. |
+| F7 Machine | Choose a machine for this panel. |
+| F8 Paste all or Ctrl+V | Save the entire queue into the active directory. If 📋 is active, use the opposite directory. |
+
+Paste all removes each confirmed entry. A collision or failure stops the batch.
+Existing files, later arrivals and unsaved items stay intact. These operations
+leave the system clipboard and the original files alone.
 
 Local starts expanded and saved SSH machines start collapsed. The desktop
 client remembers each row you manually expand or collapse across reattaches.
@@ -72,9 +82,10 @@ Click **↓** beside a file or press **D** to save it directly to the desktop
 Downloads folder without changing the clipboard. For a single file, right-click
 the icon to open the menu. A name collision adds a number before the extension.
 
-Copying or saving a file highlights it in green for 60 seconds. Copying
-again resets just those timers. During that minute, incoming files wait in
-the queue and leave the clipboard alone. Browsing never starts a timer.
+Copying or saving from this menu highlights the chosen files in green for
+60 seconds. Repeating the action resets their timers. For 60 seconds after
+a manual copy to the system clipboard, incoming files wait in the queue and
+leave that clipboard alone. Browsing never starts a timer.
 The timer removes entries from the list only. Right-click the icon and use
 Delete to forget a file immediately. The queue lasts until the desktop client
 exits. You can also reach it with prefix, F3, then r. The numbered items in

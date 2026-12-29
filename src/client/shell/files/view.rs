@@ -17,6 +17,24 @@ fn line(buffer: &mut Buffer, rect: Rect, text: &str, style: Style) {
     put_text(buffer, rect.x, rect.y, rect.width, text, style);
 }
 
+fn file_line(b: &mut Buffer, r: Rect, name: &str, extra: &str, style: Style) {
+    let right = if r.width > 22 {
+        display_width(extra).min(r.width / 2)
+    } else {
+        0
+    };
+    b.set_style(r, style);
+    put_text(
+        b,
+        r.x + 1,
+        r.y,
+        r.width.saturating_sub(right + 2),
+        name,
+        style,
+    );
+    put_text(b, r.right() - right, r.y, right, extra, style);
+}
+
 fn size(bytes: u64) -> String {
     if bytes >= 1 << 20 {
         format!("{:.1} MiB", bytes as f64 / 1048576.)
@@ -311,13 +329,58 @@ impl ClientShellState {
                 screen.height - 2,
             );
             let active = i == f.active && self.browsing_files();
+            let head = if active { highlight } else { title };
+            hits.headers[i] = row(inner, 0);
+            let rows = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+            if f.queue_side == Some(i) {
+                let count = self.received.count();
+                line(
+                    b,
+                    hits.headers[i],
+                    &format!(" 📋 Clipboard ({count})"),
+                    head,
+                );
+                line(
+                    b,
+                    row(inner, 1),
+                    if count == 0 {
+                        " Empty · F2 folder"
+                    } else {
+                        " Herdr · F2 folder"
+                    },
+                    title,
+                );
+                let current = f.queue_row(count);
+                let top = (current + 1).saturating_sub(rows.height as usize);
+                hits.rows[i] = rows;
+                hits.top[i] = top;
+                for delta in 0..rows.height {
+                    let index = top + usize::from(delta);
+                    let Some((name, bytes, copied)) = self.received.file_row(index) else {
+                        break;
+                    };
+                    let mut style = if copied { base.fg(p.green) } else { base };
+                    if current == index {
+                        style = if active {
+                            if copied {
+                                highlight.bg(p.green)
+                            } else {
+                                highlight
+                            }
+                        } else {
+                            style.add_modifier(Modifier::UNDERLINED)
+                        };
+                    }
+                    let extra = bytes.map_or_else(|| "—".into(), size);
+                    file_line(b, row(rows, delta), name, &extra, style);
+                }
+                continue;
+            }
             let machine = side
                 .machine
                 .as_ref()
                 .map_or_else(|| "Offline".into(), |m| clean(self.endpoint_label(&m.id)));
-            let head = if active { highlight } else { title };
-            line(b, row(inner, 0), &format!(" {machine}  ▾"), head);
-            hits.headers[i] = row(inner, 0);
+            line(b, hits.headers[i], &format!(" {machine}  ▾"), head);
             let Some(listing) = &side.listing else {
                 line(
                     b,
@@ -328,7 +391,6 @@ impl ClientShellState {
                 continue;
             };
             line(b, row(inner, 1), &tail(&listing.path, inner.width), title);
-            let rows = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
             let top = (side.cursor + 1).saturating_sub(rows.height as usize);
             hits.rows[i] = rows;
             hits.top[i] = top;
@@ -370,21 +432,7 @@ impl ClientShellState {
                             .as_ref()
                             .map_or_else(|| "—".into(), |s| size(s.size))
                     };
-                    let right = if r.width > 22 {
-                        display_width(&extra).min(r.width / 2)
-                    } else {
-                        0
-                    };
-                    b.set_style(r, style);
-                    put_text(
-                        b,
-                        r.x + 1,
-                        r.y,
-                        r.width.saturating_sub(right + 2),
-                        &entry.key.name,
-                        style,
-                    );
-                    put_text(b, r.right() - right, r.y, right, &extra, style);
+                    file_line(b, r, &entry.key.name, &extra, style);
                 } else {
                     line(b, r, " ›  Next page", style);
                 }
@@ -392,54 +440,70 @@ impl ClientShellState {
         }
         let text = if !status.is_empty() {
             status
+        } else if f.queue_active() {
+            " F5 keeps the file in 📋   F6 removes it after saving   Tab switch panel".into()
         } else if let Ok(item) = f.panels[f.active].choose() {
-            format!(" Shift+Enter → Clipboard   {}", item.selection.path)
+            format!(" Shift+Enter → Path history   {}", item.selection.path)
         } else {
             " Tab switch panel   Enter open   Backspace up   ~ home".into()
         };
         line(b, row(screen, screen.height - 2), &text, base);
         let mut x = screen.x;
         let count = self.received.count();
-        let paste = if count > 0 {
-            format!("F8 Paste ({count})")
+        let compact = screen.width < 102;
+        let small = screen.width < 60;
+        let queue = f.queue_active();
+        let paste = if count > 0 && !small {
+            format!("F8 Paste all ({count})")
         } else {
-            "F8 Paste".into()
+            "F8 Paste all".into()
         };
-        let buttons = if screen.width < 90 {
-            [
-                (KeyCode::F(2), "F2 Clip"),
-                (KeyCode::F(5), if f.active == 0 { "F5 →" } else { "F5 ←" }),
-                (KeyCode::F(8), paste.as_str()),
-                (KeyCode::F(6), "F6 Host"),
-                (KeyCode::Esc, "Esc"),
-                (KeyCode::F(4), "F4 Hidden"),
-                (KeyCode::F(9), "F9 Reload"),
-            ]
-        } else {
-            [
-                (KeyCode::F(2), " F2 Clipboard "),
-                (
-                    KeyCode::F(5),
-                    if f.active == 0 {
-                        " F5 Copy → "
-                    } else {
-                        " F5 Copy ← "
-                    },
-                ),
-                (KeyCode::F(8), paste.as_str()),
-                (KeyCode::F(6), " F6 Machine "),
-                (KeyCode::F(4), " F4 Hidden "),
-                (KeyCode::F(9), " F9 Reload "),
-                (KeyCode::Esc, " Esc Close "),
-            ]
-        };
-        for (key, label) in buttons {
+        let buttons = [
+            (
+                KeyCode::F(2),
+                if queue {
+                    " F2 Folder "
+                } else {
+                    " F2 Clipboard "
+                },
+                if queue { "F2 Back" } else { "F2 Clip" },
+            ),
+            (
+                KeyCode::F(5),
+                if f.active == 0 {
+                    " F5 Copy → "
+                } else {
+                    " F5 Copy ← "
+                },
+                if f.active == 0 { "F5 →" } else { "F5 ←" },
+            ),
+            (KeyCode::F(6), " F6 Move ", "F6 Move"),
+            (KeyCode::F(7), " F7 Machine ", "F7 Host"),
+            (KeyCode::F(8), paste.as_str(), paste.as_str()),
+            (KeyCode::F(4), " F4 Hidden ", "F4 Hidden"),
+            (KeyCode::F(9), " F9 Reload ", "F9 Reload"),
+            (KeyCode::Esc, " Esc Close ", "Esc"),
+        ];
+        for (key, full, short) in buttons {
+            let label = if screen.width < 36 {
+                short.split_once(' ').map_or(short, |(key, _)| key)
+            } else if key == KeyCode::F(8) && screen.width < 41 {
+                "F8 All"
+            } else if small {
+                short
+            } else if compact {
+                full.trim()
+            } else {
+                full
+            };
             let w = display_width(label);
             if w > screen.right().saturating_sub(x) {
                 break;
             }
             let r = Rect::new(x, screen.bottom() - 1, w, 1);
-            let style = if key == KeyCode::F(8) && count == 0 {
+            let style = if (key == KeyCode::F(8) && count == 0)
+                || (key == KeyCode::F(6) && (!queue || count == 0))
+            {
                 base.fg(p.overlay1)
             } else {
                 highlight

@@ -4,7 +4,7 @@ use crate::file_transfer::CHUNK_BYTES;
 
 pub(super) struct Transfer {
     item: Item,
-    paste: Option<Paste>,
+    purpose: Purpose,
     destination: Machine,
     directory: Option<String>,
     transfer: String,
@@ -13,9 +13,22 @@ pub(super) struct Transfer {
     pending: Pending,
 }
 
-// The destination and file set are frozen on F8. Source paths belong to
+pub(super) enum QueueAction {
+    Copy(usize),
+    Move(usize),
+    PasteAll,
+}
+
+enum Purpose {
+    Standard,
+    ToQueue,
+    FromQueue(Paste),
+}
+
+// The destination and file set are frozen on selection. Source paths belong to
 // the desktop, even when the file originally came from a third machine.
 struct Paste {
+    action: QueueAction,
     side: usize,
     remaining: VecDeque<Selection>,
     total: usize,
@@ -26,17 +39,17 @@ enum Phase {
     Check,
     Read,
     Write,
+    Inspect(String),
 }
 
 impl Transfer {
     pub(super) fn progress(&self) -> String {
         let size = self.item.selection.stamp.size;
         let done = u64::from(self.index) * CHUNK_BYTES as u64;
-        let prefix = self
-            .paste
-            .as_ref()
-            .map(|p| format!("{}/{}  ", p.total - p.remaining.len(), p.total))
-            .unwrap_or_default();
+        let prefix = match &self.purpose {
+            Purpose::FromQueue(p) => format!("{}/{}  ", p.total - p.remaining.len(), p.total),
+            _ => String::new(),
+        };
         format!(
             "{prefix}{} · {}%   Esc cancel",
             self.item.selection.name(),
@@ -83,7 +96,37 @@ impl Transfer {
                 {
                     return Err("Invalid destination path".into());
                 }
-                return Ok(Some(path));
+                if !matches!(self.purpose, Purpose::ToQueue) {
+                    return Ok(Some(path));
+                }
+                // Get the new desktop identity from the local files worker.
+                // Never reuse the source machine's stamp for a staged copy.
+                let parent = path
+                    .rsplit_once('/')
+                    .ok_or("Invalid cache path")?
+                    .0
+                    .to_owned();
+                self.phase = Phase::Inspect(path);
+                self.pending = files.request(
+                    &self.destination,
+                    Operation::List {
+                        path: Some(parent),
+                        after: None,
+                        hidden: false,
+                    },
+                    out,
+                );
+            }
+            (Phase::Inspect(path), Reply::Listed(listing)) => {
+                let stamp = listing
+                    .entries
+                    .into_iter()
+                    .find(|e| e.key.file && join(&listing.path, &e.key.name) == *path)
+                    .and_then(|e| e.stamp)
+                    .filter(|s| s.size == selection.stamp.size)
+                    .ok_or("Could not verify the staged file")?;
+                self.item.selection.stamp = stamp;
+                return Ok(Some(path.clone()));
             }
             (Phase::Write, Reply::Saved(None)) if !last => {
                 self.index += 1;
@@ -117,13 +160,15 @@ fn quote(path: &str) -> String {
 
 impl Files {
     pub(in crate::client::shell) fn pasting_received(&self) -> bool {
-        self.transfer.as_ref().is_some_and(|t| t.paste.is_some())
+        self.transfer
+            .as_ref()
+            .is_some_and(|t| !matches!(t.purpose, Purpose::Standard))
     }
 
     pub(super) fn copying(&self) -> bool {
         self.transfer
             .as_ref()
-            .is_some_and(|t| t.directory.is_some())
+            .is_some_and(|t| t.directory.is_some() || matches!(t.purpose, Purpose::ToQueue))
     }
 
     pub(super) fn cancel(&mut self, out: &mut ClientShellInput) {
@@ -131,7 +176,7 @@ impl Files {
             for machine in [&t.item.machine, &t.destination] {
                 self.request(machine, Operation::Cancel(t.transfer.clone()), out);
             }
-            if let Some(paste) = t.paste {
+            if let Purpose::FromQueue(paste) = t.purpose {
                 self.load(paste.side, t.directory, out);
             }
             self.message = "Stopped waiting. A completed copy may remain.".into();
@@ -160,7 +205,7 @@ impl Files {
             }
             (item, machine, Some(dir))
         };
-        self.begin_item(item, destination, directory, None, out);
+        self.begin_item(item, destination, directory, Purpose::Standard, out);
         Ok(())
     }
 
@@ -169,12 +214,15 @@ impl Files {
         item: Item,
         destination: Machine,
         directory: Option<String>,
-        paste: Option<Paste>,
+        purpose: Purpose,
         out: &mut ClientShellInput,
     ) {
         let transfer = crate::client::endpoint::ProfileId::generate().to_string();
         let selection = item.selection.clone();
-        let (phase, op) = if directory.is_none() && item.machine == destination {
+        let (phase, op) = if directory.is_none()
+            && matches!(purpose, Purpose::Standard)
+            && item.machine == destination
+        {
             (Phase::Check, Operation::Check(selection))
         } else {
             (
@@ -195,17 +243,28 @@ impl Files {
             index: 0,
             phase,
             pending,
-            paste,
+            purpose,
         });
     }
 }
 
 impl ClientShellState {
+    pub(super) fn copy_to_queue(&mut self, out: &mut ClientShellInput) -> Result<(), &'static str> {
+        let item = self.files.panels[self.files.active].choose()?;
+        let local = self
+            .file_machine(&ClientEndpointId::Local)
+            .ok_or("Local files unavailable")?;
+        self.files
+            .begin_item(item, local, None, Purpose::ToQueue, out);
+        Ok(())
+    }
+
     pub(super) fn paste_received(
         &mut self,
+        action: QueueAction,
         out: &mut ClientShellInput,
     ) -> Result<(), &'static str> {
-        let side = self.files.active;
+        let side = self.files.active ^ usize::from(self.files.queue_active());
         let panel = &self.files.panels[side];
         let directory = panel.path().ok_or("Select a destination directory first")?;
         let destination = panel.machine.clone().ok_or("Destination offline")?;
@@ -215,14 +274,19 @@ impl ClientShellState {
         let machine = self
             .file_machine(&ClientEndpointId::Local)
             .ok_or("Local files unavailable")?;
-        let mut remaining = self.received.take_paste_snapshot()?;
+        let only = match action {
+            QueueAction::Copy(index) | QueueAction::Move(index) => Some(index),
+            QueueAction::PasteAll => None,
+        };
+        let mut remaining = self.received.take_paste_snapshot(only)?;
         let total = remaining.len();
         let selection = remaining.pop_front().ok_or("No files to paste")?;
         self.files.begin_item(
             Item { machine, selection },
             destination,
             Some(directory),
-            Some(Paste {
+            Purpose::FromQueue(Paste {
+                action,
                 side,
                 remaining,
                 total,
@@ -381,11 +445,23 @@ impl ClientShellState {
                 out.repaint = t.phase == Phase::Read;
                 self.files.transfer = Some(t);
             }
+            Ok(Some(path)) if matches!(t.purpose, Purpose::ToQueue) => {
+                self.remember_received_file(
+                    t.item.machine.id,
+                    path.into(),
+                    Some(t.item.selection.stamp),
+                    false,
+                    Instant::now(),
+                );
+                self.files.queue_cursor = self.received.count().saturating_sub(1);
+                self.files.message = "Copied to Herdr clipboard".into();
+            }
             Ok(Some(path)) if t.directory.is_some() => {
-                if let Some(mut paste) = t.paste {
+                if let Purpose::FromQueue(mut paste) = t.purpose {
                     // advance() checked the endpoint, generation, name and directory.
-                    self.received
-                        .remove(std::path::Path::new(&t.item.selection.path));
+                    if !matches!(paste.action, QueueAction::Copy(_)) {
+                        self.remove_received(std::path::Path::new(&t.item.selection.path));
+                    }
                     if let Some(selection) = paste.remaining.pop_front() {
                         self.files.begin_item(
                             Item {
@@ -394,15 +470,22 @@ impl ClientShellState {
                             },
                             t.destination,
                             t.directory,
-                            Some(paste),
+                            Purpose::FromQueue(paste),
                             &mut out,
                         );
                     } else {
-                        self.files.message = format!(
-                            "Pasted {} file(s) into {}",
-                            paste.total,
-                            t.directory.as_deref().unwrap_or_default()
-                        );
+                        self.files.message = match paste.action {
+                            QueueAction::Copy(_) => format!("Copied to {path}"),
+                            QueueAction::Move(_) => format!("Moved to {path}"),
+                            QueueAction::PasteAll if paste.total == 1 => {
+                                format!("Pasted to {path}")
+                            }
+                            QueueAction::PasteAll => format!(
+                                "Pasted {} files into {}",
+                                paste.total,
+                                t.directory.as_deref().unwrap_or_default()
+                            ),
+                        };
                         self.files.load(paste.side, t.directory, &mut out);
                     }
                     return out;

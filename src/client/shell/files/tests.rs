@@ -90,7 +90,13 @@ impl Fixture {
                 *path = Some(self.root.join("out").display().to_string())
             }
             Operation::Stage { directory, .. } if directory.is_none() => {
-                *directory = Some(self.root.join("out").display().to_string())
+                let dir = if endpoint_id == ClientEndpointId::Local {
+                    "cache"
+                } else {
+                    "out"
+                };
+                fs::create_dir_all(self.root.join(dir)).unwrap();
+                *directory = Some(self.root.join(dir).display().to_string())
             }
             _ => {}
         }
@@ -314,7 +320,7 @@ fn machine_picker_uses_the_clicked_panel_and_rejects_replaced_connections() {
         }
     ));
     f.respond(load);
-    f.key(KeyCode::F(6));
+    f.key(KeyCode::F(7));
     f.key(KeyCode::End);
     f.state
         .set_endpoint_snapshot_for_generation(&f.remote, 8, Box::new(snapshot()));
@@ -768,4 +774,143 @@ fn paste_cancel_and_changed_source_keep_queue_and_no_destination() {
     f.complete_files(out);
     assert_eq!(f.state.received.count(), 1);
     assert!(!f.root.join("in/a.md").exists());
+}
+
+#[test]
+fn clipboard_panel_copy_keeps_entry_move_consumes_only_confirmed_selection() {
+    let mut f = Fixture::new();
+    f.open();
+    let first = f.receive("a.md", b"first");
+    let second = f.receive("b.md", b"second");
+    f.key(KeyCode::F(2));
+    assert!(f.state.files.queue_active());
+    f.key(KeyCode::Down);
+    let out = f.key(KeyCode::F(5));
+    f.complete_files(out);
+    assert_eq!(f.state.received.count(), 2);
+    assert_eq!(fs::read(f.root.join("out/b.md")).unwrap(), b"second");
+    assert!(!f.root.join("out/a.md").exists());
+    // An existing destination is not overwritten or acknowledged as a move.
+    fs::write(f.root.join("out/b.md"), b"keep").unwrap();
+    let out = f.key(KeyCode::F(6));
+    f.complete_files(out);
+    assert_eq!(fs::read(f.root.join("out/b.md")).unwrap(), b"keep");
+    assert_eq!(f.state.received.count(), 2);
+    f.key(KeyCode::Home);
+    let out = f.key(KeyCode::F(6));
+    assert_eq!(f.state.received.count(), 2);
+    f.complete_files(out);
+    assert!(f.state.files.message.starts_with("Moved to "));
+    assert_eq!(fs::read(f.root.join("out/a.md")).unwrap(), b"first");
+    assert_eq!(f.state.received.count(), 1);
+    assert_eq!(f.state.received.file_row(0).unwrap().0, "b.md");
+    assert!(first.exists() && second.exists());
+    assert!(f.state.take_received_copy().is_none());
+    f.key(KeyCode::F(2));
+    assert!(f.state.files.queue_side.is_none());
+    assert!(f.key(KeyCode::F(6)).actions.is_empty());
+    assert!(f.state.files.picker.is_none());
+}
+
+#[test]
+fn both_machines_can_copy_into_clipboard_and_paste_the_private_copy() {
+    for source in [0, 1] {
+        let mut f = Fixture::new();
+        let original = f.root.join(["in", "out"][source]).join("source file.md");
+        fs::write(&original, b"original").unwrap();
+        f.open();
+        if source == 0 {
+            f.key(KeyCode::Tab);
+        }
+        f.key(KeyCode::F(2));
+        assert_eq!(f.state.files.queue_side, Some(1 ^ source));
+        f.key(KeyCode::Tab);
+        let out = f.key(KeyCode::F(5));
+        f.complete_files(out);
+        assert!(f.state.take_received_copy().is_none());
+        assert_eq!(f.state.received.count(), 1);
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        fs::write(&original, b"changed").unwrap();
+        f.key(KeyCode::Tab);
+        f.key(KeyCode::F(2));
+        assert!(f.state.files.queue_side.is_none());
+        f.key(KeyCode::Tab);
+        f.key(KeyCode::F(2));
+        let out = f.key(KeyCode::F(8));
+        f.complete_files(out);
+        let dest = f.root.join(["out", "in"][source]).join("source file.md");
+        assert_eq!(fs::read(dest).unwrap(), b"original");
+        assert_eq!(fs::read(original).unwrap(), b"changed");
+        assert_eq!(f.state.received.count(), 0);
+        assert!(f.state.files.history.is_empty());
+    }
+}
+
+#[test]
+fn clipboard_panel_handles_buttons_mouse_and_keeps_folder_position() {
+    let mut f = Fixture::new();
+    fs::write(f.root.join("in/one"), []).unwrap();
+    fs::write(f.root.join("in/two"), []).unwrap();
+    f.open();
+    f.key(KeyCode::End);
+    f.receive("a.md", b"one");
+    f.receive("b.md", b"two");
+    f.key(KeyCode::F(2));
+    for width in 24..=120 {
+        let bounds = Rect::new(0, 0, width, 12);
+        let mut b = Buffer::empty(bounds);
+        f.state.files.hits = f.state.render_files(&mut b, bounds, false);
+        for n in [2, 5, 6, 7, 8] {
+            assert!(f
+                .state
+                .files
+                .hits
+                .buttons
+                .iter()
+                .any(|(_, key)| *key == KeyCode::F(n)));
+        }
+        assert_eq!(b[(1, 3)].symbol(), "b");
+    }
+    let rows = f.state.files.hits.rows[0];
+    let mut out = ClientShellInput::default();
+    let click = |x, y| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    };
+    f.state.files_mouse(click(rows.x, rows.y + 1), &mut out);
+    assert_eq!(f.state.files.queue_cursor, 1);
+    f.state.files_mouse(click(2, 0), &mut out);
+    assert!(f.state.files.queue_side.is_none());
+    assert_eq!(f.state.files.panels[0].cursor, 2);
+    assert!(out.actions.is_empty());
+    f.key(KeyCode::F(2));
+    f.key(KeyCode::F(7));
+    assert!(f.state.files.picker.is_some());
+    f.key(KeyCode::Enter);
+    assert!(f.state.files.queue_side.is_none());
+}
+
+#[test]
+fn queue_copy_cancels_only_its_own_timer_and_tracks_selection_on_expiry() {
+    let mut f = Fixture::new();
+    f.open();
+    f.receive("a.md", b"one");
+    f.receive("b.md", b"two");
+    let now = Instant::now();
+    f.state.open_received(Rect::new(0, 0, 10, 1), None, true);
+    f.state
+        .received_key(KeyCode::Char('a'), &mut ClientShellInput::default());
+    assert_eq!(f.state.take_received_copy().unwrap().paths.len(), 2);
+    f.state
+        .finish_received_copy(crate::client::received_files::FileOutcome::Copied, now);
+    f.key(KeyCode::F(2));
+    f.key(KeyCode::Down);
+    let out = f.key(KeyCode::F(5));
+    f.complete_files(out);
+    assert!(f.state.tick_received(now + Duration::from_secs(61)));
+    assert_eq!(f.state.received.count(), 1);
+    assert_eq!(f.state.files.queue_cursor, 0);
+    assert_eq!(f.state.received.file_row(0).unwrap().0, "b.md");
 }
