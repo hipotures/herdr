@@ -715,13 +715,16 @@ impl Fixture {
 }
 
 #[test]
-fn paste_all_consumes_confirmed_files_only_and_never_uses_terminal_input() {
+fn marked_move_freezes_the_selection_and_never_uses_terminal_input() {
     let mut f = Fixture::new();
     f.open();
-    f.key(KeyCode::Tab);
+    f.key(KeyCode::F(2));
     let source = f.receive("first.md", b"data");
     f.receive("second.md", &vec![0x42; CHUNK_BYTES + 1]);
-    let out = f.key(KeyCode::F(8));
+    f.key(KeyCode::Insert);
+    assert_eq!(f.state.files.queue_cursor, 1);
+    f.key(KeyCode::Insert);
+    let out = f.key(KeyCode::F(6));
     assert_eq!(out.actions.len(), 1);
     f.receive("later.md", b"later");
     assert_eq!(f.state.received.count(), 3);
@@ -737,24 +740,28 @@ fn paste_all_consumes_confirmed_files_only_and_never_uses_terminal_input() {
     let mut out = ClientShellInput::default();
     f.state
         .files_key(KeyCode::Char('v'), KeyModifiers::CONTROL, &mut out);
-    f.complete_files(out);
-    assert_eq!(f.state.received.count(), 0);
-    assert!(f.root.join("out/later.md").exists());
+    assert!(out.actions.is_empty() && out.requests.is_empty());
+    assert_eq!(f.state.received.count(), 1);
+    assert!(!f.root.join("out/later.md").exists());
 }
 
 #[test]
-fn paste_all_preserves_collisions_and_leaves_unconfirmed_entries_available() {
+fn marked_move_preserves_collisions_and_leaves_unconfirmed_entries_marked() {
     let mut f = Fixture::new();
     f.open();
     f.receive("a.md", b"new");
     f.receive("b.md", b"new");
     f.receive("c.md", b"new");
     fs::write(f.root.join("in/b.md"), b"existing").unwrap();
-    let out = f.key(KeyCode::F(8));
+    f.key(KeyCode::Tab);
+    f.key(KeyCode::F(2));
+    f.key(KeyCode::Char('+'));
+    let out = f.key(KeyCode::F(6));
     f.complete_files(out);
     assert_eq!(fs::read(f.root.join("in/a.md")).unwrap(), b"new");
     assert_eq!(fs::read(f.root.join("in/b.md")).unwrap(), b"existing");
     assert!(!f.root.join("in/c.md").exists());
+    assert_eq!(f.state.files.queue_marks, BTreeSet::from([0, 1]));
     assert_eq!(f.state.received.count(), 2);
     assert!(!f
         .state
@@ -762,17 +769,19 @@ fn paste_all_preserves_collisions_and_leaves_unconfirmed_entries_available() {
 }
 
 #[test]
-fn paste_cancel_and_changed_source_keep_queue_and_no_destination() {
+fn move_cancel_and_changed_source_keep_queue_and_no_destination() {
     let mut f = Fixture::new();
     f.open();
     let source = f.receive("a.md", b"original");
-    let late = f.key(KeyCode::F(8)).actions.pop().unwrap();
+    f.key(KeyCode::Tab);
+    f.key(KeyCode::F(2));
+    let late = f.key(KeyCode::F(6)).actions.pop().unwrap();
     let cancel = f.key(KeyCode::Esc);
     f.complete_files(cancel);
     assert!(f.respond(late).actions.is_empty());
     assert_eq!(f.state.received.count(), 1);
     fs::write(source, b"replacement").unwrap();
-    let out = f.key(KeyCode::F(8));
+    let out = f.key(KeyCode::F(6));
     f.complete_files(out);
     assert_eq!(f.state.received.count(), 1);
     assert!(!f.root.join("in/a.md").exists());
@@ -838,7 +847,7 @@ fn both_machines_can_copy_into_clipboard_and_paste_the_private_copy() {
         assert!(f.state.files.queue_side.is_none());
         f.key(KeyCode::Tab);
         f.key(KeyCode::F(2));
-        let out = f.key(KeyCode::F(8));
+        let out = f.key(KeyCode::F(6));
         f.complete_files(out);
         let dest = f.root.join(["out", "in"][source]).join("source file.md");
         assert_eq!(fs::read(dest).unwrap(), b"original");
@@ -877,7 +886,7 @@ fn clipboard_panel_handles_buttons_mouse_and_keeps_folder_position() {
                 .hits
                 .buttons
                 .iter()
-                .any(|(_, key)| *key == KeyCode::Delete),
+                .any(|(_, key)| *key == KeyCode::Insert),
             "width={width}"
         );
         assert_eq!(b[(1, 3)].symbol(), "b");
@@ -904,7 +913,7 @@ fn clipboard_panel_handles_buttons_mouse_and_keeps_folder_position() {
 }
 
 #[test]
-fn queue_copy_cancels_only_its_own_timer_and_tracks_selection_on_expiry() {
+fn queue_copy_keeps_notification_timers_and_tracks_selection_on_expiry() {
     let mut f = Fixture::new();
     f.open();
     f.receive("a.md", b"one");
@@ -923,6 +932,7 @@ fn queue_copy_cancels_only_its_own_timer_and_tracks_selection_on_expiry() {
     assert!(f.state.tick_received(now + Duration::from_secs(61)));
     assert_eq!(f.state.received.count(), 2);
     assert_eq!(f.state.files.queue_cursor, 1);
+    assert!(!f.state.received.has_source(&f.remote));
     assert_eq!(f.state.received.file_row(1).unwrap().0, "b.md");
     f.key(KeyCode::Up);
     let out = f.key(KeyCode::F(6));
@@ -957,13 +967,13 @@ fn delete_in_files_forgets_only_the_selected_version_and_never_touches_disk() {
         .hits
         .buttons
         .iter()
-        .find(|(_, k)| *k == KeyCode::Delete)
+        .find(|(_, k)| *k == KeyCode::F(8))
         .unwrap()
         .0;
     let out = f.state.handle_raw_events(vec![click(button.x, button.y)]);
     assert!(out.requests.is_empty() && out.actions.is_empty());
     assert_eq!(f.state.received.count(), 1);
-    let out = f.key(KeyCode::F(8));
+    let out = f.key(KeyCode::F(6));
     f.complete_files(out);
     assert_eq!(fs::read(f.root.join("out/report.md")).unwrap(), b"three");
     assert_eq!(f.state.received.count(), 0);
@@ -974,4 +984,140 @@ fn delete_in_files_forgets_only_the_selected_version_and_never_touches_disk() {
         );
     }
     assert!(f.state.take_received_copy().is_none());
+}
+
+#[test]
+fn right_click_and_insert_pick_nonadjacent_versions_for_copy_and_delete() {
+    let mut f = Fixture::new();
+    f.open();
+    let paths = ["one.md", "two.md", "three.md"].map(|s| f.receive(s, s.as_bytes()));
+    f.key(KeyCode::F(2));
+    let area = Rect::new(0, 0, 156, 15);
+    let mut buf = Buffer::empty(area);
+    f.state.files.hits = f.state.render_files(&mut buf, area, false);
+    let rows = f.state.files.hits.rows[0];
+    let row_text = |y| {
+        (rows.x..rows.right())
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    };
+    assert!(row_text(rows.y - 1).contains("Received"));
+    let stamp = f.state.received.file_row(0).unwrap().3;
+    assert_eq!(stamp.len(), 19);
+    assert!(row_text(rows.y).ends_with(stamp));
+    let out = f.state.handle_input_bytes(b"\x1b[2~");
+    assert!(out.requests.is_empty());
+    assert_eq!(f.state.files.queue_cursor, 1);
+    let right = RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Right),
+        column: rows.x + 1,
+        row: rows.y + 2,
+        modifiers: KeyModifiers::NONE,
+    });
+    let out = f.state.handle_raw_events(vec![right]);
+    assert!(out.requests.is_empty() && out.actions.is_empty());
+    assert_eq!(f.state.files.queue_marks, BTreeSet::from([0, 2]));
+    f.key(KeyCode::Up);
+    assert_eq!(f.state.files.queue_cursor, 1);
+    f.state.render_files(&mut buf, area, false);
+    for delta in [0, 2] {
+        assert_eq!(
+            buf[(rows.x + 1, rows.y + delta)].fg,
+            f.state.config.palette.yellow
+        );
+    }
+    let out = f.key(KeyCode::F(5));
+    f.complete_files(out);
+    assert_eq!(f.state.received.count(), 3);
+    assert!(f.state.files.queue_marks.is_empty());
+    for name in ["one.md", "three.md"] {
+        assert_eq!(
+            fs::read(f.root.join("out").join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+    assert!(!f.root.join("out/two.md").exists());
+    f.key(KeyCode::Char(' '));
+    f.key(KeyCode::Char('*'));
+    assert_eq!(f.state.files.queue_marks, BTreeSet::from([0, 2]));
+    let out = f.key(KeyCode::F(8));
+    assert!(out.requests.is_empty() && out.actions.is_empty());
+    assert_eq!(f.state.received.count(), 1);
+    assert_eq!(f.state.received.file_row(0).unwrap().0, "two.md");
+    assert!(paths.iter().all(|p| p.exists()));
+    assert!(f.state.take_received_copy().is_none());
+}
+
+#[test]
+fn folder_batch_can_go_to_another_folder_or_the_desktop_queue() {
+    for to_queue in [false, true] {
+        let mut f = Fixture::new();
+        for name in ["a", "b", "c"] {
+            fs::write(f.root.join("in").join(name), name).unwrap();
+        }
+        f.open();
+        if to_queue {
+            f.key(KeyCode::Tab);
+            f.key(KeyCode::F(2));
+            f.key(KeyCode::Tab);
+        }
+        f.key(KeyCode::Char('+'));
+        assert_eq!(f.state.files.panels[0].marks.len(), 3);
+        f.key(KeyCode::Char('-'));
+        assert!(f.state.files.panels[0].marks.is_empty());
+        f.key(KeyCode::Insert);
+        f.key(KeyCode::Down);
+        f.key(KeyCode::Insert);
+        assert_eq!(f.state.files.panels[0].marks, BTreeSet::from([1, 3]));
+        assert!(f.key(KeyCode::F(8)).actions.is_empty());
+        let out = f.key(KeyCode::F(5));
+        f.complete_files(out);
+        assert!(f.state.files.panels[0].marks.is_empty());
+        if to_queue {
+            assert_eq!(f.state.received.count(), 2);
+            assert_eq!(f.state.received.file_row(0).unwrap().0, "a");
+            assert_eq!(f.state.received.file_row(1).unwrap().0, "c");
+            assert!(!f.root.join("out/a").exists());
+        } else {
+            assert_eq!(fs::read(f.root.join("out/a")).unwrap(), b"a");
+            assert_eq!(fs::read(f.root.join("out/c")).unwrap(), b"c");
+            assert!(!f.root.join("out/b").exists());
+        }
+        assert!(f.root.join("in/b").exists());
+    }
+}
+
+#[test]
+fn marked_versions_follow_rotation_and_new_arrivals_never_join_a_move() {
+    let mut f = Fixture::new();
+    f.state.config.preferences.clipboard_history = Some(10);
+    f.open();
+    for i in 0..10 {
+        f.receive(&format!("v{i}"), b"v");
+    }
+    f.key(KeyCode::F(2));
+    f.key(KeyCode::Down);
+    f.key(KeyCode::Insert);
+    f.key(KeyCode::End);
+    f.key(KeyCode::Insert);
+    f.receive("v10", b"new");
+    assert_eq!(f.state.files.queue_marks, BTreeSet::from([0, 8]));
+    let out = f.key(KeyCode::F(6));
+    f.receive("v11", b"newer");
+    f.complete_files(out);
+    for name in ["v1", "v9"] {
+        assert!(f.root.join("out").join(name).exists());
+    }
+    for name in ["v2", "v10", "v11"] {
+        assert!(!f.root.join("out").join(name).exists());
+    }
+    assert!(f.state.files.queue_marks.is_empty());
+    assert_eq!(
+        f.state
+            .received
+            .file_row(f.state.received.count() - 1)
+            .unwrap()
+            .0,
+        "v11"
+    );
 }

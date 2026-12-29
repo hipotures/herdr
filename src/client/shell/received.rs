@@ -6,6 +6,7 @@ use super::*;
 use crate::client::received_files::{CopyRequest, FileAction, FileOutcome, RETRY_WINDOW};
 use crate::file_transfer::browser::{safe_path, Selection as FileSelection, Stamp};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
@@ -75,24 +76,23 @@ impl Received {
         ))
     }
 
-    /// Freeze just the files which existed at the time of the explicit paste.
+    /// Freeze only marked versions, or the cursor row, at the time of transfer.
     /// Source identity is checked again by the local files service before read.
-    pub(super) fn take_paste_snapshot(
-        &mut self,
-        only: Option<usize>,
+    pub(super) fn selected_files(
+        &self,
+        selected: &BTreeSet<usize>,
     ) -> Result<VecDeque<FileSelection>, &'static str> {
         if self.copying.is_some() {
             return Err("File action still in progress");
         }
         if self.entries.is_empty() {
-            return Err("No received files to paste");
+            return Err("No files in Herdr clipboard");
         }
-        let items = self
-            .entries
+        selected
             .iter()
-            .enumerate()
-            .filter(|(index, _)| only.is_none_or(|selected| selected == *index))
-            .map(|(_, Entry { path: p, stamp, .. })| {
+            .map(|&index| {
+                let Entry { path: p, stamp, .. } =
+                    self.entries.get(index).ok_or("Select a file first")?;
                 let path = p
                     .to_str()
                     .filter(|s| safe_path(s))
@@ -104,14 +104,7 @@ impl Received {
                         .ok_or("Missing cached file. Request it again.")?,
                 })
             })
-            .collect::<Result<VecDeque<_>, &'static str>>()?;
-        // Never time out an in-flight batch. Cancellation and errors leave
-        // every unacknowledged item in the queue, ready for another attempt.
-        for item in &items {
-            self.expires.remove(Path::new(&item.path));
-        }
-        self.next_expiry = self.expires.values().copied().min();
-        Ok(items)
+            .collect()
     }
 
     fn refresh(&mut self) {
@@ -227,26 +220,34 @@ impl Received {
 }
 
 impl ClientShellState {
-    pub(super) fn forget_queue_selection(&mut self, index: usize) -> String {
+    pub(super) fn forget_queue_selection(&mut self, selected: BTreeSet<usize>) -> String {
         if self.received.copying.is_some() {
             return "File action still in progress".into();
         }
-        let Some(entry) = self.received.entries.get(index) else {
+        let mut removed = 0;
+        for index in selected.into_iter().rev() {
+            if let Some(entry) = self.received.entries.remove(index) {
+                self.files.queue_removed(index, self.received.count());
+                self.received.expires.remove(&entry.path);
+                removed += 1;
+            }
+        }
+        self.received.refresh();
+        if removed == 0 {
             return "Clipboard empty".into();
-        };
-        let path = entry.path.clone();
-        let message = format!("Removed {} from Herdr clipboard", entry.label);
-        self.remove_received(&path);
-        message
+        }
+        format!("Removed from Herdr clipboard · {removed}")
     }
 
-    pub(super) fn remove_received(&mut self, path: &Path) {
-        if let Some(index) = self
-            .received
+    pub(super) fn received_index(&self, path: &Path) -> Option<usize> {
+        self.received
             .entries
             .iter()
             .position(|entry| entry.path == path)
-        {
+    }
+
+    pub(super) fn remove_received(&mut self, path: &Path) {
+        if let Some(index) = self.received_index(path) {
             self.received.entries.remove(index);
             self.files.queue_removed(index, self.received.count());
             self.received.expires.remove(path);

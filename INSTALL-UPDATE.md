@@ -25,7 +25,7 @@ Switching branches does not update a running server.
 Update the Linux desktop client and both participating Herdr servers. Right-click
 a pane and choose **Files…** or press the Herdr prefix followed by F2. Use F7
 or click a directory panel header to select a connected machine. Tab switches
-panels. Shift+Enter or Space adds a file reference to the path history.
+panels. Shift+Enter adds a file reference to the path history.
 Files stays inside the pane where you opened it. Click another pane, tab,
 machine or agent and return to resume browsing. Prefix followed by z toggles
 pane zoom. Esc closes Files. Opening Files in a different pane replaces the
@@ -34,7 +34,7 @@ previous browser in this client.
 In the destination pane, use **Clipboard ▶** or prefix followed by F3 and
 pick one of the five recent items. Pasting transfers the file if needed, verifies
 it and inserts the path without pressing Enter. The receiving agent must support
-file paths. F5 instead copies a file immediately to the opposite directory.
+file paths. F5 copies the selection to the opposite panel.
 Read the [file browser instructions](docs/next/website/src/content/docs/connecting-machines.mdx#switch-between-machines)
 for limits. This workflow leaves the desktop clipboard unchanged.
 
@@ -42,17 +42,22 @@ Inside Files, **F2 Clipboard** shows the **📋** queue in the active panel.
 Press F2 again to return to the same folder and selection. The queue holds
 desktop copies of files and is separate from the five recent paths.
 
+Mark files in either panel with Insert, Space or the right mouse button.
+Insert advances the cursor. Yellow rows are marked. Without marks,
+the command uses the file under the cursor. On the current page, use
+`+` to mark all eligible files, `-` to clear marks, and `*` to invert them.
+Changing directory or reloading a listing clears its marks.
+
 | Key | Action |
 | --- | --- |
-| F5 Copy | Copy to the opposite panel. Copying into 📋 takes a private desktop snapshot. Copying out keeps the entry and cancels its expiry timer. |
-| F6 Move | From 📋 only, save the selected file in the opposite directory and remove its entry after confirmation. |
-| Del Remove | Immediately forget just the selected 📋 entry. The disk file and system clipboard stay intact. |
+| F5 Copy | Copy to the opposite panel. Copying into 📋 takes a private desktop snapshot. Copying out keeps the entry. |
+| F6 Move | Save each selected 📋 file to the opposite directory. Remove its entry only after a confirmed save. |
 | F7 Machine | Choose a machine for this panel. |
-| F8 Paste all or Ctrl+V | Save the entire queue into the active directory. If 📋 is active, use the opposite directory. |
+| F8 Delete or Del | Forget the selected 📋 entries immediately. Disk files and the system clipboard stay intact. |
 
 Identical names get receipt numbers in the menu and in Files. A larger
 number means a later arrival. These labels do not change filenames.
-Paste all removes each confirmed entry. A collision or failure stops the batch.
+A collision or failure stops the batch. Unfinished files stay marked.
 Existing files, later arrivals and unsaved items stay intact. These operations
 leave the system clipboard and the original files alone.
 

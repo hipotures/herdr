@@ -164,6 +164,17 @@ impl ClientShellState {
             .bg(p.accent)
             .fg(panel_contrast_fg(p))
             .add_modifier(Modifier::BOLD);
+        let marked_style = |current: bool| {
+            let style = base
+                .fg(p.yellow)
+                .bg(p.surface0)
+                .add_modifier(Modifier::BOLD);
+            if current {
+                style.bg(p.surface1).add_modifier(Modifier::UNDERLINED)
+            } else {
+                style
+            }
+        };
         // Surfaces can retain their previous dimensions during a resize.
         let screen = bounds.intersection(b.area);
         let mut hits = Hits {
@@ -334,12 +345,12 @@ impl ClientShellState {
             let rows = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
             if f.queue_side == Some(i) {
                 let count = self.received.count();
-                line(
-                    b,
-                    hits.headers[i],
-                    &format!(" 📋 Clipboard ({count})"),
-                    head,
-                );
+                let label = if f.queue_marks.is_empty() {
+                    format!(" 📋 Clipboard ({count})")
+                } else {
+                    format!(" 📋 Clipboard ({}/{count} marked)", f.queue_marks.len())
+                };
+                line(b, hits.headers[i], &label, head);
                 if rows.width >= 38 && count > 0 {
                     file_line(
                         b,
@@ -348,7 +359,7 @@ impl ClientShellState {
                         if rows.width >= 60 {
                             "Size  Received           "
                         } else {
-                            "Received"
+                            "Received           "
                         },
                         title,
                     );
@@ -385,6 +396,9 @@ impl ClientShellState {
                         } else {
                             style.add_modifier(Modifier::UNDERLINED)
                         };
+                    }
+                    if f.queue_marks.contains(&index) {
+                        style = marked_style(current == index && active);
                     }
                     let extra = if rows.width >= 60 {
                         format!("{}  {received_at}", bytes.map_or_else(|| "—".into(), size))
@@ -453,6 +467,9 @@ impl ClientShellState {
                             .as_ref()
                             .map_or_else(|| "—".into(), |s| size(s.size))
                     };
+                    if side.marks.contains(&index) {
+                        style = marked_style(side.cursor == index && active);
+                    }
                     file_line(b, r, &entry.key.name, &extra, style);
                 } else {
                     line(b, r, " ›  Next page", style);
@@ -466,9 +483,17 @@ impl ClientShellState {
                 .received
                 .file_row(f.queue_cursor)
                 .map_or("—", |row| row.3);
-            format!(" Received {received}   Del removes from 📋 only   F5 keeps   F6 moves")
+            format!(" Received {received}   Ins mark   F5 copy   F6 move   F8/Del forget from 📋")
+        } else if !f.panels[f.active].marks.is_empty() {
+            format!(
+                " {} marked   Ins toggle   + all   - clear   * invert",
+                f.panels[f.active].marks.len()
+            )
         } else if let Ok(item) = f.panels[f.active].choose() {
-            format!(" Shift+Enter → Path history   {}", item.selection.path)
+            format!(
+                " Ins mark   Shift+Enter → Path history   {}",
+                item.selection.path
+            )
         } else {
             " Tab switch panel   Enter open   Backspace up   ~ home".into()
         };
@@ -478,11 +503,6 @@ impl ClientShellState {
         let compact = screen.width < 102;
         let small = screen.width < 60;
         let queue = f.queue_active();
-        let paste = if count > 0 && !small {
-            format!("F8 Paste all ({count})")
-        } else {
-            "F8 Paste all".into()
-        };
         let buttons = [
             (
                 KeyCode::F(2),
@@ -504,20 +524,18 @@ impl ClientShellState {
             ),
             (KeyCode::F(6), " F6 Move ", "F6 Move"),
             (KeyCode::F(7), " F7 Machine ", "F7 Host"),
-            (KeyCode::F(8), paste.as_str(), paste.as_str()),
-            (KeyCode::Delete, " Del Remove ", "Del"),
+            (KeyCode::F(8), " F8 Delete ", "F8 Del"),
+            (KeyCode::Insert, " Ins Mark ", "Ins"),
             (KeyCode::F(4), " F4 Hidden ", "F4 Hidden"),
             (KeyCode::F(9), " F9 Reload ", "F9 Reload"),
             (KeyCode::Esc, " Esc Close ", "Esc"),
         ];
         for (key, full, short) in buttons {
-            if (key == KeyCode::Delete && !queue) || (queue && matches!(key, KeyCode::F(4 | 9))) {
+            if (key == KeyCode::F(8) && !queue) || (queue && matches!(key, KeyCode::F(4 | 9))) {
                 continue;
             }
             let label = if screen.width < 40 {
                 short.split_once(' ').map_or(short, |(key, _)| key)
-            } else if key == KeyCode::F(8) && screen.width < 45 {
-                "F8 All"
             } else if small || (queue && screen.width < 71) {
                 short
             } else if compact {
@@ -530,7 +548,7 @@ impl ClientShellState {
                 break;
             }
             let r = Rect::new(x, screen.bottom() - 1, w, 1);
-            let style = if (matches!(key, KeyCode::F(8) | KeyCode::Delete) && count == 0)
+            let style = if (key == KeyCode::F(8) && count == 0)
                 || (key == KeyCode::F(6) && (!queue || count == 0))
             {
                 base.fg(p.overlay1)

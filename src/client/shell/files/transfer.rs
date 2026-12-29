@@ -4,7 +4,7 @@ use crate::file_transfer::CHUNK_BYTES;
 
 pub(super) struct Transfer {
     item: Item,
-    purpose: Purpose,
+    batch: Batch,
     destination: Machine,
     directory: Option<String>,
     transfer: String,
@@ -13,24 +13,25 @@ pub(super) struct Transfer {
     pending: Pending,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueueAction {
-    Copy(usize),
-    Move(usize),
-    PasteAll,
+    Copy,
+    Move,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Purpose {
-    Standard,
+    Path,
+    Folder,
     ToQueue,
-    FromQueue(Paste),
+    FromQueue(QueueAction),
 }
 
-// The destination and file set are frozen on selection. Source paths belong to
-// the desktop, even when the file originally came from a third machine.
-struct Paste {
-    action: QueueAction,
-    side: usize,
-    remaining: VecDeque<Selection>,
+// Snapshot the ordered set once. A new arrival never joins an active transfer.
+struct Batch {
+    purpose: Purpose,
+    source: usize,
+    remaining: VecDeque<Item>,
     total: usize,
 }
 
@@ -46,9 +47,14 @@ impl Transfer {
     pub(super) fn progress(&self) -> String {
         let size = self.item.selection.stamp.size;
         let done = u64::from(self.index) * CHUNK_BYTES as u64;
-        let prefix = match &self.purpose {
-            Purpose::FromQueue(p) => format!("{}/{}  ", p.total - p.remaining.len(), p.total),
-            _ => String::new(),
+        let prefix = if self.batch.total > 1 {
+            format!(
+                "{}/{}  ",
+                self.batch.total - self.batch.remaining.len(),
+                self.batch.total
+            )
+        } else {
+            String::new()
         };
         format!(
             "{prefix}{} · {}%   Esc cancel",
@@ -96,7 +102,7 @@ impl Transfer {
                 {
                     return Err("Invalid destination path".into());
                 }
-                if !matches!(self.purpose, Purpose::ToQueue) {
+                if self.batch.purpose != Purpose::ToQueue {
                     return Ok(Some(path));
                 }
                 // Get the new desktop identity from the local files worker.
@@ -162,13 +168,13 @@ impl Files {
     pub(in crate::client::shell) fn pasting_received(&self) -> bool {
         self.transfer
             .as_ref()
-            .is_some_and(|t| !matches!(t.purpose, Purpose::Standard))
+            .is_some_and(|t| matches!(t.batch.purpose, Purpose::FromQueue(_) | Purpose::ToQueue))
     }
 
     pub(super) fn copying(&self) -> bool {
         self.transfer
             .as_ref()
-            .is_some_and(|t| t.directory.is_some() || matches!(t.purpose, Purpose::ToQueue))
+            .is_some_and(|t| t.batch.purpose != Purpose::Path)
     }
 
     pub(super) fn cancel(&mut self, out: &mut ClientShellInput) {
@@ -176,36 +182,39 @@ impl Files {
             for machine in [&t.item.machine, &t.destination] {
                 self.request(machine, Operation::Cancel(t.transfer.clone()), out);
             }
-            if let Purpose::FromQueue(paste) = t.purpose {
-                self.load(paste.side, t.directory, out);
+            // Preserve a folder's listing on the first failure so retry is immediate.
+            if t.directory.is_some()
+                && (matches!(t.batch.purpose, Purpose::FromQueue(_))
+                    || t.batch.total > t.batch.remaining.len() + 1)
+            {
+                self.load(t.batch.source ^ 1, t.directory, out);
             }
             self.message = "Stopped waiting. A completed copy may remain.".into();
         }
     }
 
-    fn begin(
+    fn begin_batch(
         &mut self,
-        clipboard: Option<usize>,
+        mut items: VecDeque<Item>,
+        destination: Machine,
+        directory: Option<String>,
+        purpose: Purpose,
         out: &mut ClientShellInput,
     ) -> Result<(), &'static str> {
-        let (item, destination, directory) = if let Some(index) = clipboard {
-            let item = self
-                .history
-                .get(index)
-                .cloned()
-                .ok_or("Select a file first")?;
-            (item, self.target.clone().ok_or("Target offline")?, None)
-        } else {
-            let to = &self.panels[self.active ^ 1];
-            let item = self.panels[self.active].choose()?;
-            let dir = to.path().ok_or("Choose a destination directory")?;
-            let machine = to.machine.clone().ok_or("Destination offline")?;
-            if item.machine == machine && join(&dir, item.selection.name()) == item.selection.path {
-                return Err("Choose a different destination");
-            }
-            (item, machine, Some(dir))
-        };
-        self.begin_item(item, destination, directory, Purpose::Standard, out);
+        let total = items.len();
+        let item = items.pop_front().ok_or("Select a file first")?;
+        self.begin_item(
+            item,
+            destination,
+            directory,
+            Batch {
+                purpose,
+                source: self.active,
+                remaining: items,
+                total,
+            },
+            out,
+        );
         Ok(())
     }
 
@@ -214,15 +223,12 @@ impl Files {
         item: Item,
         destination: Machine,
         directory: Option<String>,
-        purpose: Purpose,
+        batch: Batch,
         out: &mut ClientShellInput,
     ) {
         let transfer = crate::client::endpoint::ProfileId::generate().to_string();
         let selection = item.selection.clone();
-        let (phase, op) = if directory.is_none()
-            && matches!(purpose, Purpose::Standard)
-            && item.machine == destination
-        {
+        let (phase, op) = if batch.purpose == Purpose::Path && item.machine == destination {
             (Phase::Check, Operation::Check(selection))
         } else {
             (
@@ -243,29 +249,60 @@ impl Files {
             index: 0,
             phase,
             pending,
-            purpose,
+            batch,
         });
     }
 }
 
 impl ClientShellState {
-    pub(super) fn copy_to_queue(&mut self, out: &mut ClientShellInput) -> Result<(), &'static str> {
-        let item = self.files.panels[self.files.active].choose()?;
-        let local = self
-            .file_machine(&ClientEndpointId::Local)
-            .ok_or("Local files unavailable")?;
+    fn begin_files(
+        &mut self,
+        clipboard: Option<usize>,
+        out: &mut ClientShellInput,
+    ) -> Result<(), &'static str> {
+        let files = &self.files;
+        if let Some(index) = clipboard {
+            let item = files
+                .history
+                .get(index)
+                .cloned()
+                .ok_or("Select a file first")?;
+            let target = files.target.clone().ok_or("Target offline")?;
+            return self.files.begin_batch(
+                VecDeque::from([item]),
+                target,
+                None,
+                Purpose::Path,
+                out,
+            );
+        }
+        let items = files.panels[files.active].selected()?;
+        if files.queue_side == Some(files.active ^ 1) {
+            let local = self
+                .file_machine(&ClientEndpointId::Local)
+                .ok_or("Local files unavailable")?;
+            return self
+                .files
+                .begin_batch(items, local, None, Purpose::ToQueue, out);
+        }
+        let to = &files.panels[files.active ^ 1];
+        let dir = to.path().ok_or("Choose a destination directory")?;
+        let machine = to.machine.clone().ok_or("Destination offline")?;
+        if items.iter().any(|item| {
+            item.machine == machine && join(&dir, item.selection.name()) == item.selection.path
+        }) {
+            return Err("Choose a different destination");
+        }
         self.files
-            .begin_item(item, local, None, Purpose::ToQueue, out);
-        Ok(())
+            .begin_batch(items, machine, Some(dir), Purpose::Folder, out)
     }
 
-    pub(super) fn paste_received(
+    pub(super) fn transfer_received(
         &mut self,
         action: QueueAction,
         out: &mut ClientShellInput,
     ) -> Result<(), &'static str> {
-        let side = self.files.active ^ usize::from(self.files.queue_active());
-        let panel = &self.files.panels[side];
+        let panel = &self.files.panels[self.files.active ^ 1];
         let directory = panel.path().ok_or("Select a destination directory first")?;
         let destination = panel.machine.clone().ok_or("Destination offline")?;
         if self.file_machine(&destination.id).as_ref() != Some(&destination) {
@@ -274,26 +311,22 @@ impl ClientShellState {
         let machine = self
             .file_machine(&ClientEndpointId::Local)
             .ok_or("Local files unavailable")?;
-        let only = match action {
-            QueueAction::Copy(index) | QueueAction::Move(index) => Some(index),
-            QueueAction::PasteAll => None,
-        };
-        let mut remaining = self.received.take_paste_snapshot(only)?;
-        let total = remaining.len();
-        let selection = remaining.pop_front().ok_or("No files to paste")?;
-        self.files.begin_item(
-            Item { machine, selection },
+        let items = self
+            .received
+            .selected_files(&self.files.queue_selection())?
+            .into_iter()
+            .map(|selection| Item {
+                machine: machine.clone(),
+                selection,
+            })
+            .collect();
+        self.files.begin_batch(
+            items,
             destination,
             Some(directory),
-            Purpose::FromQueue(Paste {
-                action,
-                side,
-                remaining,
-                total,
-            }),
+            Purpose::FromQueue(action),
             out,
-        );
-        Ok(())
+        )
     }
 
     pub(super) fn start_file_transfer(
@@ -305,7 +338,7 @@ impl ClientShellState {
             return;
         }
         out.repaint = true;
-        if let Err(why) = self.files.begin(clipboard, out) {
+        if let Err(why) = self.begin_files(clipboard, out) {
             self.files.message = why.into();
         }
     }
@@ -380,6 +413,62 @@ impl ClientShellState {
         out
     }
 
+    fn complete_batch_item(&mut self, mut t: Transfer, path: String, out: &mut ClientShellInput) {
+        // Only a validated acknowledgement changes selection or consumes an entry.
+        let source = t.batch.source;
+        match t.batch.purpose {
+            Purpose::FromQueue(action) => {
+                let key = std::path::Path::new(&t.item.selection.path);
+                if action == QueueAction::Move {
+                    self.remove_received(key);
+                } else if let Some(row) = self.received_index(key) {
+                    self.files.queue_marks.remove(&row);
+                }
+            }
+            Purpose::ToQueue | Purpose::Folder => {
+                // Both the marks and the frozen batch are in listing order.
+                self.files.panels[source].marks.pop_first();
+                if t.batch.purpose == Purpose::ToQueue {
+                    self.remember_received_file(
+                        t.item.machine.id,
+                        None,
+                        path.clone().into(),
+                        Some(t.item.selection.stamp),
+                        false,
+                        Instant::now(),
+                    );
+                    self.files.queue_cursor = self.received.count().saturating_sub(1);
+                }
+            }
+            Purpose::Path => unreachable!("path insertion is not a Files batch"),
+        }
+        if let Some(next) = t.batch.remaining.pop_front() {
+            self.files
+                .begin_item(next, t.destination, t.directory, t.batch, out);
+            return;
+        }
+        let verb = if t.batch.purpose == Purpose::FromQueue(QueueAction::Move) {
+            "Moved"
+        } else {
+            "Copied"
+        };
+        let target = t.directory.as_deref().map_or("Herdr clipboard", |dir| {
+            if t.batch.total == 1 {
+                &path
+            } else {
+                dir
+            }
+        });
+        self.files.message = if t.batch.total == 1 {
+            format!("{verb} to {target}")
+        } else {
+            format!("{verb} {} files to {target}", t.batch.total)
+        };
+        if t.directory.is_some() {
+            self.files.load(source ^ 1, t.directory, out);
+        }
+    }
+
     fn apply_files_reply(
         &mut self,
         endpoint: &ClientEndpointId,
@@ -445,55 +534,8 @@ impl ClientShellState {
                 out.repaint = t.phase == Phase::Read;
                 self.files.transfer = Some(t);
             }
-            Ok(Some(path)) if matches!(t.purpose, Purpose::ToQueue) => {
-                self.remember_received_file(
-                    t.item.machine.id,
-                    None,
-                    path.into(),
-                    Some(t.item.selection.stamp),
-                    false,
-                    Instant::now(),
-                );
-                self.files.queue_cursor = self.received.count().saturating_sub(1);
-                self.files.message = "Copied to Herdr clipboard".into();
-            }
-            Ok(Some(path)) if t.directory.is_some() => {
-                if let Purpose::FromQueue(mut paste) = t.purpose {
-                    // advance() checked the endpoint, generation, name and directory.
-                    if !matches!(paste.action, QueueAction::Copy(_)) {
-                        self.remove_received(std::path::Path::new(&t.item.selection.path));
-                    }
-                    if let Some(selection) = paste.remaining.pop_front() {
-                        self.files.begin_item(
-                            Item {
-                                machine: t.item.machine,
-                                selection,
-                            },
-                            t.destination,
-                            t.directory,
-                            Purpose::FromQueue(paste),
-                            &mut out,
-                        );
-                    } else {
-                        self.files.message = match paste.action {
-                            QueueAction::Copy(_) => format!("Copied to {path}"),
-                            QueueAction::Move(_) => format!("Moved to {path}"),
-                            QueueAction::PasteAll if paste.total == 1 => {
-                                format!("Pasted to {path}")
-                            }
-                            QueueAction::PasteAll => format!(
-                                "Pasted {} files into {}",
-                                paste.total,
-                                t.directory.as_deref().unwrap_or_default()
-                            ),
-                        };
-                        self.files.load(paste.side, t.directory, &mut out);
-                    }
-                    return out;
-                }
-                self.files.message = format!("Copied to {path}");
-                let dest = self.files.active ^ 1;
-                self.files.load(dest, t.directory, &mut out);
+            Ok(Some(path)) if t.batch.purpose != Purpose::Path => {
+                self.complete_batch_item(t, path, &mut out);
             }
             Ok(Some(path)) => {
                 let Some(ClientContextMenuOverlay {
