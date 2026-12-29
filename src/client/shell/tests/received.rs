@@ -289,10 +289,18 @@ fn batch_uses_the_open_selection_and_new_arrivals_never_inherit_its_deadline() {
         send(&mut shell, &remote, "/cache/4/d.md", true);
         shell.finish_received_copy(true, now);
         let text = open_queue(&mut shell);
-        assert!(
-            text.contains("All (4)") && text.matches('✓').count() >= 2,
-            "{text}"
-        );
+        assert!(text.contains("All (4)") && !text.contains('✓'), "{text}");
+        let buffer = shell.compose(110, 30).unwrap().to_ratatui_buffer().unwrap();
+        let palette = &shell.config.palette;
+        let row = |index: usize| {
+            let rect = shell.hits.received_rows[index].0;
+            assert_eq!(buffer[(rect.x, rect.y)].symbol(), " ");
+            &buffer[(rect.x + 1, rect.y)]
+        };
+        assert_eq!(row(0).bg, palette.green);
+        assert_eq!(row(0).fg, panel_contrast_fg(palette));
+        assert_eq!(row(1).fg, palette.green);
+        assert_eq!(row(2).fg, palette.text);
         assert!(!shell.tick_received(now + Duration::from_secs(59)));
         assert!(shell.tick_received(now + Duration::from_secs(60)));
         let text = draw(&mut shell);

@@ -63,7 +63,7 @@ The two batch actions use the list as it was opened. Reopen to include later
 arrivals. Press **Ctrl+V** in the destination. Some applications, including
 Firefox on Linux, may paste only the first file. You can retry individually.
 
-A successful manual copy marks each chosen file ✓ for 60 seconds. Copying
+A successful manual copy highlights each file in green for 60 seconds. Copying
 again resets just those timers. During that minute, incoming files wait in
 the queue and leave the clipboard alone. Browsing never starts a timer.
 The timer removes entries from the list only. Right-click the icon and use

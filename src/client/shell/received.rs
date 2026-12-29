@@ -471,10 +471,17 @@ impl Picker {
         {
             let index = row + top;
             let rect = Rect::new(inner.x, inner.y + row as u16, inner.width, 1);
+            let copied = queue.expires.contains_key(path);
             let style = if index == self.selected {
-                base.bg(palette.accent)
-                    .fg(panel_contrast_fg(palette))
-                    .add_modifier(Modifier::BOLD)
+                base.bg(if copied {
+                    palette.green
+                } else {
+                    palette.accent
+                })
+                .fg(panel_contrast_fg(palette))
+                .add_modifier(Modifier::BOLD)
+            } else if copied {
+                base.fg(palette.green)
             } else {
                 base
             };
@@ -487,9 +494,6 @@ impl Picker {
                 &short_name(name(path)),
                 style,
             );
-            if rect.width >= NAME_WIDTH + 4 && queue.expires.contains_key(path) {
-                put_text(b, rect.x, rect.y, 1, "✓", style);
-            }
             hits.received_rows.push((rect, index));
         }
         area
