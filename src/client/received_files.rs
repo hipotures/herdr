@@ -157,6 +157,7 @@ fn receive_files(
                 Err(message) => (None, Some(message)),
             };
             let receipt = Receipt {
+                pane_id: part.source_pane_id,
                 source: source.clone(),
                 ack: FileAck {
                     transfer_id: part.transfer_id,
@@ -194,17 +195,23 @@ fn receive_files(
     }
 }
 
+pub(super) struct Delivery {
+    pub source: ClientEndpointId,
+    pub pane_id: Option<String>,
+    pub path: PathBuf,
+    pub stamp: Option<Stamp>,
+    pub copied: bool,
+}
+
 pub(super) struct Receipt {
+    pane_id: Option<String>,
     source: Source,
     ack: FileAck,
     saved: Option<(PathBuf, Option<Stamp>)>,
 }
 
 impl Receipt {
-    pub(super) fn acknowledge(
-        self,
-        endpoints: &mut EndpointRegistry,
-    ) -> Option<(ClientEndpointId, PathBuf, Option<Stamp>, bool)> {
+    pub(super) fn acknowledge(self, endpoints: &mut EndpointRegistry) -> Option<Delivery> {
         if !endpoints.accepts(&self.source.id, self.source.generation) {
             return None;
         }
@@ -217,7 +224,13 @@ impl Receipt {
         );
         // Never send the desktop path to the remote peer.
         let (path, stamp) = self.saved.filter(|_| self.source.active(endpoints))?;
-        Some((self.source.id, path, stamp, self.ack.clipboard))
+        Some(Delivery {
+            source: self.source.id,
+            pane_id: self.pane_id,
+            path,
+            stamp,
+            copied: self.ack.clipboard,
+        })
     }
 }
 
@@ -325,6 +338,7 @@ mod tests {
     fn receipt(id: ClientEndpointId) -> Receipt {
         Receipt {
             source: Source { id, generation: 1 },
+            pane_id: None,
             ack: FileAck {
                 transfer_id: "a".repeat(32),
                 index: 0,
@@ -389,6 +403,7 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(1);
         let (events, mut replies) = tokio::sync::mpsc::channel(1);
         let part = FilePart {
+            source_pane_id: None,
             transfer_id: "b".repeat(32),
             index: 0,
             name: "../a.md".into(),

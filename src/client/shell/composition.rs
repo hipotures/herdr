@@ -189,7 +189,9 @@ impl ClientShellState {
         }
         let layout = self.layout(cols, rows);
         let mut chrome = layout;
-        let button = self.received.button(surface, &mut chrome);
+        let buttons = self
+            .received
+            .buttons(&self.active_endpoint_id, surface, &mut chrome);
         if self.last_tab_bar_width != Some(chrome.tab_bar.width) {
             self.last_tab_bar_width = Some(chrome.tab_bar.width);
             self.reveal_focused_tab = true;
@@ -476,11 +478,13 @@ impl ClientShellState {
                 frame.cursor = None;
             }
         }
-        if let Some(area) = button.filter(|area| !mode_bar.is_some_and(|bar| bar.intersects(*area)))
-        {
+        for (area, origin, count) in buttons {
+            if mode_bar.is_some_and(|bar| bar.intersects(area)) {
+                continue;
+            }
             self.received
-                .draw_button(&mut buffer, area, &self.config.palette);
-            self.hits.received_button = area;
+                .draw_button(&mut buffer, area, count, &self.config.palette);
+            self.hits.received_buttons.push((area, origin));
             let row = usize::from(area.y) * usize::from(frame.width);
             for x in area.x..area.right() {
                 frame.cells[row + usize::from(x)] =

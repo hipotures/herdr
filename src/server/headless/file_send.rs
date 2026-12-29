@@ -11,6 +11,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(super) struct Transfer {
     client_id: u64,
+    source_pane_id: Option<String>,
     id: String,
     name: String,
     size: u64,
@@ -40,7 +41,7 @@ impl HeadlessServer {
     pub(super) fn send_file_part(
         &mut self,
         request_id: String,
-        part: FilePart,
+        mut part: FilePart,
         sender: Sender<String>,
     ) {
         let now = Instant::now();
@@ -56,6 +57,10 @@ impl HeadlessServer {
         if let Err(message) = part.validate() {
             return reply.fail(message);
         }
+        // Never substitute the focused pane. A session can have many senders.
+        part.source_pane_id = part
+            .source_pane_id
+            .filter(|id| self.app.parse_current_public_pane_id(id).is_some());
         let Some(client_id) = self.foreground_client_id else {
             return reply.fail("No foreground desktop is attached");
         };
@@ -70,6 +75,7 @@ impl HeadlessServer {
                 return reply.fail("Another file transfer is in progress");
             }
             if active.client_id != client_id
+                || active.source_pane_id != part.source_pane_id
                 || active.name != part.name
                 || active.size != part.size
                 || active.index + 1 != part.index
@@ -91,6 +97,7 @@ impl HeadlessServer {
         }
         self.file_send = Some(Transfer {
             client_id,
+            source_pane_id: part.source_pane_id,
             id: part.transfer_id,
             name: part.name,
             size: part.size,

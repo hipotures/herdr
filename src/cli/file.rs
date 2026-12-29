@@ -13,7 +13,7 @@ use crate::file_transfer::{valid_name, FilePart, CHUNK_BYTES, MAX_BYTES};
 
 const REQUEST_ID: &str = "cli:file:send";
 const TIMEOUT: Duration = Duration::from_secs(20);
-const USAGE: &str = "usage: herdr file send [--] <path>...";
+const USAGE: &str = "usage: herdr file send [--from-pane <pane_id>] [--] <path>...";
 
 pub(super) fn run_file_command(args: &[String]) -> io::Result<i32> {
     let Some((verb, paths)) = args.split_first() else {
@@ -24,6 +24,14 @@ pub(super) fn run_file_command(args: &[String]) -> io::Result<i32> {
         println!("{USAGE}");
         return Ok(0);
     }
+    let (explicit, paths) = match paths {
+        [flag, id, rest @ ..]
+            if flag == "--from-pane" && !id.is_empty() && !id.starts_with('-') =>
+        {
+            (Some(id.clone()), rest)
+        }
+        _ => (None, paths),
+    };
     let paths = match paths.split_first() {
         Some((separator, tail)) if separator == "--" => tail,
         _ if paths.iter().any(|arg| arg.starts_with('-')) => &[],
@@ -44,6 +52,9 @@ pub(super) fn run_file_command(args: &[String]) -> io::Result<i32> {
         return Ok(1);
     }
 
+    let pane = explicit
+        .or_else(super::target::caller_pane_id)
+        .or_else(|| codex_pane(&client));
     for path in paths {
         let (file, name, size) = match open_source(Path::new(path)) {
             Ok(source) => source,
@@ -52,7 +63,10 @@ pub(super) fn run_file_command(args: &[String]) -> io::Result<i32> {
                 return Ok(1);
             }
         };
-        let copied = match stream_file(file, name, size, |part| send_part(&client, part)) {
+        let copied = match stream_file(file, name, size, |mut part| {
+            part.source_pane_id.clone_from(&pane);
+            send_part(&client, part)
+        }) {
             Ok(copied) => copied,
             Err(err) if super::server_not_running_was_reported(&err) => return Err(err),
             Err(err) => {
@@ -68,6 +82,39 @@ pub(super) fn run_file_command(args: &[String]) -> io::Result<i32> {
         println!("Sent {name} ({size} bytes), {outcome}.");
     }
     Ok(0)
+}
+
+// Shared agent daemons may not inherit the terminal environment. Use a
+// registered session only when it identifies exactly one pane. Do not send
+// the thread ID to the desktop or infer a source from focus or a shared cwd.
+fn codex_pane(client: &ApiClient) -> Option<String> {
+    let thread = std::env::var("CODEX_THREAD_ID")
+        .ok()
+        .filter(|s| !s.is_empty())?;
+    let request = Request {
+        id: "cli:file:origin".into(),
+        method: Method::AgentList(Default::default()),
+    };
+    let response = client
+        .request_value_with_timeout(&request, Duration::from_secs(2))
+        .and_then(parse_response_value)
+        .ok()?;
+    let ResponseResult::AgentList { agents } = response.result else {
+        return None;
+    };
+    session_pane(&thread, &agents)
+}
+
+fn session_pane(thread: &str, agents: &[crate::api::schema::AgentInfo]) -> Option<String> {
+    let mut matched = agents.iter().filter(|agent| {
+        agent.agent_session.as_ref().is_some_and(|s| {
+            s.agent == "codex"
+                && s.kind == crate::agent_resume::AgentSessionRefKind::Id
+                && s.value == thread
+        })
+    });
+    let first = matched.next()?;
+    matched.next().is_none().then(|| first.pane_id.clone())
 }
 
 fn open_source(path: &Path) -> io::Result<(std::fs::File, &str, u64)> {
@@ -119,6 +166,7 @@ fn stream_file(
         remaining -= count as u64;
         hasher.update(&buffer[..count]);
         let mut part = FilePart {
+            source_pane_id: None,
             transfer_id: transfer_id.clone(),
             index,
             name: name.into(),
@@ -167,6 +215,25 @@ fn send_part(client: &ApiClient, part: FilePart) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_unique_registered_codex_thread_can_supply_the_source_pane() {
+        let agent: crate::api::schema::AgentInfo = serde_json::from_value(serde_json::json!({
+            "terminal_id": "t1", "pane_id": "w1:p1", "workspace_id":"w1", "tab_id":"w1:t1",
+            "agent_status":"working", "focused": false, "revision":1,
+            "agent_session":{"source":"herdr:codex", "agent":"codex","kind":"id","value":"thread-A"}
+        }))
+        .unwrap();
+        assert_eq!(
+            session_pane("thread-A", std::slice::from_ref(&agent)).as_deref(),
+            Some("w1:p1")
+        );
+        assert!(session_pane("thread-B", std::slice::from_ref(&agent)).is_none());
+        let mut other = agent.clone();
+        other.pane_id = "w1:p2".into();
+        other.focused = true;
+        assert!(session_pane("thread-A", &[agent, other]).is_none());
+    }
 
     #[test]
     fn sends_one_digest_on_the_last_part_including_empty_files() {

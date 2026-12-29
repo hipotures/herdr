@@ -68,15 +68,22 @@ Select the machine in Herdr and run `herdr file send "report.pdf"` in its
 pane. After the clipboard confirmation, press **Ctrl+V** in an application
 that accepts files. Each file can be up to 100 MiB.
 
-If you miss the notification or overwrite the clipboard, click **📋** in the
-upper-right border of the focused pane (or on the tab bar if there is no
-room). The count includes all machines. Click **📋** in place of a machine’s
-green dot to choose only files from that machine, even while its row is
-collapsed. One file copies immediately. For multiple files, click a name,
+Each sending pane has its own **📋** count and menu. Switching focus leaves
+the icon on the sender. If its border has no room, the tab bar shows its
+icon while the sender has focus. Click **📋** in place of a machine’s green
+dot for that machine’s files. Use F2 inside Files for the entire queue.
+One file copies immediately. For multiple files, click a name,
 **All** (A) for a single multi-file selection, or **ZIP** (Z) for one archive.
 The two batch actions use the list as it was opened. Reopen to include later
 arrivals. Press **Ctrl+V** in the destination. Some applications, including
 Firefox on Linux, may paste only the first file. You can retry individually.
+
+Update the sending CLI, its server and the desktop client for pane routing.
+The CLI reads `HERDR_PANE_ID`. A shared Codex daemon can also use a unique
+registered thread match. For an external sender with a known pane ID use
+`herdr file send --from-pane w9:p14 -- report.pdf` with the actual ID from
+`herdr pane list`. Files without a known origin, including legacy transfers,
+remain accessible through the machine menu and the full queue.
 
 Click **↓** beside a file or press **D** to save it directly to the desktop
 Downloads folder without changing the clipboard. For a single file, right-click

@@ -20,6 +20,7 @@ fn connect(server: &mut HeadlessServer, client_id: u64, opt_in: bool) -> ClientW
 
 fn part(index: u32) -> FilePart {
     FilePart {
+        source_pane_id: None,
         transfer_id: "a".repeat(32),
         name: "test.md".into(),
         index,

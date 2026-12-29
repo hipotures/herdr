@@ -12,6 +12,9 @@ pub(crate) const CHUNK_BYTES: usize = 192 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FilePart {
+    /// Optional public pane ID on this endpoint. Only used for desktop notification routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_pane_id: Option<String>,
     /// Unique 32-character lowercase hex identifier for this file.
     pub transfer_id: String,
     /// Zero-based part number, acknowledged before the next part is sent.
@@ -58,6 +61,11 @@ impl FilePart {
         if !is_hex(&self.transfer_id, 32) || !valid_name(&self.name) || self.size > MAX_BYTES {
             return Err("Invalid file name, transfer ID or size".into());
         }
+        if self.source_pane_id.as_deref().is_some_and(|id| {
+            id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_graphic())
+        }) {
+            return Err("Invalid source pane ID".into());
+        }
         let offset = u64::from(self.index) * CHUNK_BYTES as u64;
         if offset != 0 && offset >= self.size {
             return Err("File part starts past the end of the file".into());
@@ -101,6 +109,7 @@ mod tests {
     #[test]
     fn advertised_size_determines_part_boundaries() {
         let mut part = FilePart {
+            source_pane_id: None,
             transfer_id: "a".repeat(32),
             index: 0,
             name: "file.md".into(),

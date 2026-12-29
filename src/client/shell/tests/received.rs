@@ -10,13 +10,21 @@ fn desktop() -> (ClientShellState, ClientEndpointId) {
     let remote = ClientEndpointId::Ssh(profile.id.clone());
     shell.set_endpoint_catalog(&[profile]);
     shell.set_endpoint_status(&remote, ClientEndpointStatus::Online);
-    shell.set_snapshot(Box::new(snapshot()));
+    shell.set_endpoint_snapshot(&remote, Box::new(snapshot()));
+    assert!(shell.activate_endpoint_projection(&remote));
     shell.set_pane_surface(surface());
     (shell, remote)
 }
 
 fn send(shell: &mut ClientShellState, id: &ClientEndpointId, path: &str, copied: bool) {
-    shell.remember_received_file(id.clone(), path.into(), None, copied, Instant::now());
+    shell.remember_received_file(
+        id.clone(),
+        Some("pane_1".into()),
+        path.into(),
+        None,
+        copied,
+        Instant::now(),
+    );
 }
 
 fn click(shell: &mut ClientShellState, rect: Rect) {
@@ -58,7 +66,7 @@ fn single_file_replaces_the_dot_until_a_successful_retry() {
     assert!(text.contains("📋 1"), "{text}");
     assert!(!text.contains("paper.pdf"));
     assert!(text.contains("LIVE"));
-    let button = shell.hits.received_button;
+    let button = shell.hits.received_buttons[0].0;
     assert_eq!(button.y, shell.layout(110, 30).tab_bar.y);
     assert!(!button.intersects(shell.hits.new_tab));
     assert_eq!(shell.hits.received_machines.len(), 1);
@@ -87,7 +95,7 @@ fn single_file_replaces_the_dot_until_a_successful_retry() {
     assert!(!after.contains('📋'));
     assert!(after.contains('●'));
     assert!(shell.hits.received_machines.is_empty());
-    assert!(shell.hits.received_button.is_empty());
+    assert!(shell.hits.received_buttons.is_empty());
 }
 
 #[test]
@@ -119,7 +127,7 @@ fn header_uses_only_the_right_border_and_keeps_real_filenames_private() {
     let text = draw(&mut shell);
     assert!(text.contains("┌ recta ─"));
     assert!(text.contains("📋 2 ─┐"), "{text}");
-    let button = shell.hits.received_button;
+    let button = shell.hits.received_buttons[0].0;
     assert_eq!(button.y, shell.hits.panes[0].rect.y);
     click(&mut shell, button);
     let text = draw(&mut shell);
@@ -146,7 +154,7 @@ fn header_uses_only_the_right_border_and_keeps_real_filenames_private() {
 }
 
 #[test]
-fn machine_icon_filters_while_header_keeps_the_whole_desktop_queue() {
+fn machine_and_pane_icons_filter_while_global_menu_keeps_all_sources() {
     let (mut shell, remote) = desktop();
     send(&mut shell, &remote, "/cache/1/one.md", true);
     send(
@@ -156,7 +164,7 @@ fn machine_icon_filters_while_header_keeps_the_whole_desktop_queue() {
         true,
     );
     send(&mut shell, &remote, "/cache/3/three.md", true);
-    assert!(draw(&mut shell).contains("📋 3"));
+    assert!(draw(&mut shell).contains("📋 2"));
     let icon = shell
         .hits
         .received_machines
@@ -171,8 +179,11 @@ fn machine_icon_filters_while_header_keeps_the_whole_desktop_queue() {
     assert!(shell.handle_input_bytes(b"\x1b").requests.is_empty());
     assert!(shell.overlay.is_none());
     draw(&mut shell);
-    let button = shell.hits.received_button;
+    let button = shell.hits.received_buttons[0].0;
     click(&mut shell, button);
+    assert!(!draw(&mut shell).contains("two.md"));
+    shell.handle_input_bytes(b"\x1b");
+    shell.open_received(button, None, true);
     assert!(draw(&mut shell).contains("two.md"));
     let local_row = shell.hits.received_rows[1].0;
     click(&mut shell, local_row);
@@ -188,7 +199,7 @@ fn machine_icon_filters_while_header_keeps_the_whole_desktop_queue() {
     shell.set_endpoint_status(&remote, ClientEndpointStatus::WaitingForKey);
     draw(&mut shell);
     assert!(shell.hits.received_machines.is_empty());
-    assert!(!shell.hits.received_button.is_empty());
+    assert_eq!(shell.received.count(), 2);
     assert!(shell
         .hits
         .machines
@@ -208,7 +219,7 @@ fn long_list_handles_scroll_unicode_resize_and_cancellation() {
         );
     }
     draw(&mut shell);
-    let button = shell.hits.received_button;
+    let button = shell.hits.received_buttons[0].0;
     click(&mut shell, button);
     assert!(draw(&mut shell).contains("界界界界界界界界界界.."));
     assert_eq!(shell.hits.received_rows.len(), 8);
@@ -243,7 +254,7 @@ fn right_click_can_forget_a_missing_file_without_copying() {
     let (mut shell, remote) = desktop();
     send(&mut shell, &remote, "/cache/gone.pdf", false);
     draw(&mut shell);
-    let rect = shell.hits.received_button;
+    let rect = shell.hits.received_buttons[0].0;
     shell.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Right),
         column: rect.x,
@@ -259,7 +270,7 @@ fn right_click_can_forget_a_missing_file_without_copying() {
 
 fn open_queue(shell: &mut ClientShellState) -> String {
     draw(shell);
-    let rect = shell.hits.received_button;
+    let rect = shell.hits.received_buttons[0].0;
     click(shell, rect);
     draw(shell)
 }
@@ -405,4 +416,109 @@ fn download_arrow_is_separate_from_copy_and_has_the_same_retry_window() {
     assert!(!shell.tick_received(now + Duration::from_secs(59)));
     assert!(shell.tick_received(now + Duration::from_secs(60)));
     assert_eq!(shell.received.count(), 1);
+}
+
+#[test]
+fn separate_pane_headers_keep_their_origin_across_focus_changes_and_arrivals() {
+    let (mut shell, remote) = desktop();
+    let mut snap = snapshot();
+    let mut second = snap.panes[0].clone();
+    second.pane_id = "pane_2".into();
+    second.focused = false;
+    snap.panes.push(second);
+    shell.set_snapshot(Box::new(snap.clone()));
+    let mut frame = surface();
+    let buf = Buffer::with_lines([
+        "┌ recta ───────────────────────┐",
+        "│                              │",
+        "└──────────────────────────────┘",
+        "┌ astra ───────────────────────┐",
+        "│                              │",
+        "└──────────────────────────────┘",
+    ]);
+    frame.frame = FrameData::from_ratatui_buffer(&buf, None);
+    let mut pane = frame.panes[0].clone();
+    pane.pane_id = "pane_2".into();
+    pane.focused = false;
+    frame.panes.push(pane);
+    for (i, pane) in frame.panes.iter_mut().enumerate() {
+        let y = i as u16 * 3;
+        pane.rect = Rect::new(0, y, buf.area.width, 3).into();
+        pane.inner_rect = Rect::new(1, y + 1, buf.area.width - 2, 1).into();
+    }
+    shell.set_pane_surface(frame.clone());
+    shell.remember_received_file(
+        remote.clone(),
+        None,
+        "/cache/unknown.md".into(),
+        None,
+        false,
+        Instant::now(),
+    );
+    assert!(!draw(&mut shell).contains("📋 1"));
+    assert!(shell.hits.received_buttons.is_empty());
+    send(&mut shell, &remote, "/cache/recta/one.md", true);
+    assert!(draw(&mut shell)
+        .lines()
+        .any(|l| l.contains("recta") && l.contains("📋 1")));
+    snap.panes[0].focused = false;
+    snap.panes[1].focused = true;
+    snap.focused_pane_id = Some("pane_2".into());
+    shell.set_snapshot(Box::new(snap.clone()));
+    frame.panes[0].focused = false;
+    frame.panes[1].focused = true;
+    frame.surface_revision += 1;
+    shell.set_pane_surface(frame.clone());
+    send(&mut shell, &remote, "/cache/recta/two.md", true);
+    let view = draw(&mut shell);
+    assert!(
+        view.lines()
+            .any(|l| l.contains("recta") && l.contains("📋 2")),
+        "{view}"
+    );
+    assert!(view
+        .lines()
+        .any(|l| l.contains("astra") && !l.contains("📋")));
+    shell.remember_received_file(
+        remote.clone(),
+        Some("pane_2".into()),
+        "/cache/astra/one.md".into(),
+        None,
+        true,
+        Instant::now(),
+    );
+    assert!(draw(&mut shell)
+        .lines()
+        .any(|l| l.contains("astra") && l.contains("📋 1")));
+    assert_eq!(shell.hits.received_buttons.len(), 2);
+    let recta = shell.hits.received_buttons[0].0;
+    click(&mut shell, recta);
+    let mut out = ClientShellInput::default();
+    shell.received_key(KeyCode::Char('a'), &mut out);
+    assert_eq!(
+        shell.take_received_copy().unwrap().paths,
+        vec![
+            std::path::PathBuf::from("/cache/recta/one.md"),
+            "/cache/recta/two.md".into()
+        ]
+    );
+    let now = Instant::now();
+    shell.finish_received_copy(FileOutcome::Copied, now);
+    shell.tick_received(now + Duration::from_secs(60));
+    draw(&mut shell);
+    assert_eq!(shell.hits.received_buttons.len(), 1);
+    let astra = shell.hits.received_buttons[0].0;
+    click(&mut shell, astra);
+    assert_eq!(
+        shell.take_received_copy().unwrap().paths[0],
+        std::path::Path::new("/cache/astra/one.md")
+    );
+    shell.finish_received_copy(FileOutcome::Failed, now);
+    snap.boot_id = "replacement".into();
+    frame.boot_id = snap.boot_id.clone();
+    shell.set_snapshot(Box::new(snap));
+    shell.set_pane_surface(frame);
+    draw(&mut shell);
+    assert!(shell.hits.received_buttons.is_empty());
+    assert_eq!(shell.received.count(), 2);
 }

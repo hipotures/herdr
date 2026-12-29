@@ -255,6 +255,7 @@ impl Service {
             None
         };
         Ok(FilePart {
+            source_pane_id: None,
             transfer_id: transfer,
             index,
             name: selection.name().into(),

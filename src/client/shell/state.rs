@@ -112,7 +112,7 @@ pub(super) struct ShellHitMap {
     pub(super) mobile_targets: Vec<(Rect, ClientMobileTarget)>,
     pub(super) mobile_max_scroll: usize,
     pub(super) global_launcher: Rect,
-    pub(super) received_button: Rect,
+    pub(super) received_buttons: Vec<(Rect, received::PaneOrigin)>,
     pub(super) received_machines: Vec<(Rect, ClientEndpointId)>,
     pub(super) received_batch: [Rect; 2],
     pub(super) received_rows: Vec<(Rect, usize)>,

@@ -309,6 +309,8 @@ fn file_command() -> Command {
         .subcommand(
             Command::new("send")
                 .about("Send regular files to the foreground client in order")
+                .arg(Arg::new("from-pane").long("from-pane").value_name("PANE_ID")
+                    .help("Source pane for the desktop notification when running outside the pane environment"))
                 .arg(
                     required("paths", "PATH")
                         .num_args(1..)

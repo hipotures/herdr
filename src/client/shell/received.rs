@@ -1,6 +1,6 @@
-//! Desktop-local copies from "file send". The sender identifies a machine,
-//! not a pane. Keep the queue across focus changes and anchor it to the
-//! focused pane. No clipboard operation here ever sends a path to a PTY.
+//! Each transfer belongs to a machine. Pane notifications additionally need
+//! the sender's public pane ID and the server boot that issued it. Never
+//! infer provenance from the foreground pane.
 use super::render::{display_width, panel, put_text};
 use super::*;
 use crate::client::received_files::{CopyRequest, FileAction, FileOutcome, RETRY_WINDOW};
@@ -14,9 +14,23 @@ pub(super) const ICON: &str = "📋";
 const MENU_ROWS: usize = 8;
 const NAME_WIDTH: u16 = 20;
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct PaneOrigin {
+    machine: ClientEndpointId,
+    boot: String,
+    pane: String,
+}
+
+struct Entry {
+    machine: ClientEndpointId,
+    origin: Option<PaneOrigin>,
+    path: PathBuf,
+    stamp: Option<Stamp>,
+}
+
 #[derive(Default)]
 pub(super) struct Received {
-    entries: VecDeque<(ClientEndpointId, PathBuf, Option<Stamp>)>,
+    entries: VecDeque<Entry>,
     sources: HashSet<ClientEndpointId>,
     expires: HashMap<PathBuf, Instant>,
     next_expiry: Option<Instant>,
@@ -39,7 +53,7 @@ impl Received {
     }
 
     pub(super) fn file_row(&self, index: usize) -> Option<(&str, Option<u64>, bool)> {
-        let (_, path, stamp) = self.entries.get(index)?;
+        let Entry { path, stamp, .. } = self.entries.get(index)?;
         Some((
             name(path),
             stamp.as_ref().map(|s| s.size),
@@ -64,7 +78,7 @@ impl Received {
             .iter()
             .enumerate()
             .filter(|(index, _)| only.is_none_or(|selected| selected == *index))
-            .map(|(_, (_, p, stamp))| {
+            .map(|(_, Entry { path: p, stamp, .. })| {
                 let path = p
                     .to_str()
                     .filter(|s| safe_path(s))
@@ -90,29 +104,41 @@ impl Received {
         self.next_expiry = self.expires.values().copied().min();
         self.sources.clear();
         self.sources
-            .extend(self.entries.iter().map(|(id, _, _)| id.clone()));
+            .extend(self.entries.iter().map(|entry| entry.machine.clone()));
     }
 
     pub(super) fn count(&self) -> usize {
         self.entries.len()
     }
 
-    fn label(&self) -> String {
-        format!(" {ICON} {} ", self.entries.len())
-    }
-
-    /// Use only a free segment of the actual border. With a long title or
-    /// a borderless pane, reserve space before computing the tab hit targets.
-    pub(super) fn button(
+    pub(super) fn buttons(
         &self,
+        machine: &ClientEndpointId,
         surface: &PaneSurfaceFrame,
         chrome: &mut ClientShellLayout,
-    ) -> Option<Rect> {
-        if self.entries.is_empty() || surface.popup.is_some() {
-            return None;
+    ) -> Vec<(Rect, PaneOrigin, usize)> {
+        if self.entries.is_empty() || surface.popup.is_some() || !self.has_source(machine) {
+            return Vec::new();
         }
-        let width = display_width(ICON) + 4 + self.entries.len().ilog10() as u16;
-        if let Some(pane) = surface.panes.iter().find(|p| p.focused) {
+        let mut counts = HashMap::new();
+        for origin in self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.origin.as_ref())
+        {
+            if &origin.machine == machine && origin.boot == surface.boot_id {
+                let (_, count) = counts
+                    .entry(origin.pane.as_str())
+                    .or_insert((origin, 0usize));
+                *count += 1;
+            }
+        }
+        let mut buttons = Vec::new();
+        for pane in &surface.panes {
+            let Some(&(origin, count)) = counts.get(pane.pane_id.as_str()) else {
+                continue;
+            };
+            let width = display_width(ICON) + 4 + count.ilog10() as u16;
             let outer = pane.rect;
             let area = chrome.pane_surface;
             let right = outer.x.saturating_add(outer.width);
@@ -130,19 +156,38 @@ impl Received {
                     .get(start..start + usize::from(width))
                     .is_some_and(|cells| cells.iter().all(|cell| cell.symbol == "─"))
                 {
-                    return Some(Rect::new(area.x + x, area.y + outer.y, width, 1));
+                    buttons.push((
+                        Rect::new(area.x + x, area.y + outer.y, width, 1),
+                        origin.clone(),
+                        count,
+                    ));
+                    continue;
                 }
             }
+            // Only the focused sender may use the shared fallback slot.
+            let tabs = &mut chrome.tab_bar;
+            if pane.focused
+                && tabs.height != 0
+                && tabs.width >= width + MIN_TAB_WIDTH + NEW_TAB_WIDTH
+            {
+                tabs.width -= width;
+                buttons.push((
+                    Rect::new(tabs.right(), tabs.y, width, 1),
+                    origin.clone(),
+                    count,
+                ));
+            }
         }
-        let tabs = &mut chrome.tab_bar;
-        if tabs.height == 0 || tabs.width < width + MIN_TAB_WIDTH + NEW_TAB_WIDTH {
-            return None;
-        }
-        tabs.width -= width;
-        Some(Rect::new(tabs.right(), tabs.y, width, 1))
+        buttons
     }
 
-    pub(super) fn draw_button(&self, buffer: &mut Buffer, area: Rect, palette: &Palette) {
+    pub(super) fn draw_button(
+        &self,
+        buffer: &mut Buffer,
+        area: Rect,
+        count: usize,
+        palette: &Palette,
+    ) {
         let color = if self.copying.is_some() {
             palette.overlay1
         } else {
@@ -153,7 +198,7 @@ impl Received {
             area.x,
             area.y,
             area.width,
-            &self.label(),
+            &format!(" {ICON} {count} "),
             Style::default()
                 .bg(palette.panel_bg)
                 .fg(color)
@@ -164,7 +209,12 @@ impl Received {
 
 impl ClientShellState {
     pub(super) fn remove_received(&mut self, path: &Path) {
-        if let Some(index) = self.received.entries.iter().position(|(_, p, _)| p == path) {
+        if let Some(index) = self
+            .received
+            .entries
+            .iter()
+            .position(|entry| entry.path == path)
+        {
             self.received.entries.remove(index);
             self.files.queue_removed(index, self.received.count());
             self.received.expires.remove(path);
@@ -175,6 +225,7 @@ impl ClientShellState {
     pub(crate) fn remember_received_file(
         &mut self,
         source: ClientEndpointId,
+        pane_id: Option<String>,
         path: PathBuf,
         stamp: Option<Stamp>,
         copied: bool,
@@ -185,16 +236,29 @@ impl ClientShellState {
         } else {
             format!("Saved file · {}", path.display())
         };
+        let origin = pane_id.and_then(|pane| {
+            let snapshot = self.snapshot.as_ref()?;
+            (self.active_endpoint_id == source).then(|| PaneOrigin {
+                machine: source.clone(),
+                boot: snapshot.boot_id.clone(),
+                pane,
+            })
+        });
         let queue = &mut self.received;
         if queue.entries.len() >= crate::file_transfer::receive::MAX_FILES {
-            if let Some((_, old, _)) = queue.entries.pop_front() {
+            if let Some(old) = queue.entries.pop_front() {
                 self.files.queue_removed(0, queue.entries.len());
-                queue.expires.remove(&old);
+                queue.expires.remove(&old.path);
                 queue.refresh();
             }
         }
         queue.sources.insert(source.clone());
-        queue.entries.push_back((source, path, stamp));
+        queue.entries.push_back(Entry {
+            machine: source,
+            origin,
+            path,
+            stamp,
+        });
         self.show_clipboard_feedback(now, message);
     }
 
@@ -208,7 +272,7 @@ impl ClientShellState {
         let expired = |path: &PathBuf| queue.expires.get(path).is_some_and(|t| *t <= now);
         // Preserve the selected file as earlier timed entries disappear.
         for index in (0..queue.entries.len()).rev() {
-            if expired(&queue.entries[index].1) {
+            if expired(&queue.entries[index].path) {
                 queue.entries.remove(index);
                 self.files.queue_removed(index, queue.entries.len());
             }
@@ -290,6 +354,16 @@ impl ClientShellState {
         source: Option<&ClientEndpointId>,
         force_menu: bool,
     ) {
+        self.open_filtered_received(anchor, source, None, force_menu);
+    }
+
+    fn open_filtered_received(
+        &mut self,
+        anchor: Rect,
+        source: Option<&ClientEndpointId>,
+        origin: Option<&PaneOrigin>,
+        force_menu: bool,
+    ) {
         if self.received.copying.is_some() || self.files.pasting_received() {
             return;
         }
@@ -297,8 +371,11 @@ impl ClientShellState {
             .received
             .entries
             .iter()
-            .filter(|(id, _, _)| source.is_none_or(|filter| filter == id))
-            .map(|(_, path, _)| path.clone())
+            .filter(|entry| {
+                source.is_none_or(|filter| filter == &entry.machine)
+                    && origin.is_none_or(|filter| Some(filter) == entry.origin.as_ref())
+            })
+            .map(|entry| entry.path.clone())
             .collect();
         if paths.len() == 1 && !force_menu {
             self.request_copy(paths, FileAction::Copy);
@@ -438,8 +515,14 @@ impl ClientShellState {
             return false;
         }
         let force_menu = mouse.kind == MouseEventKind::Down(MouseButton::Right);
-        if contains(self.hits.received_button, point) {
-            self.open_received(self.hits.received_button, None, force_menu);
+        if let Some((rect, origin)) = self
+            .hits
+            .received_buttons
+            .iter()
+            .find(|(rect, _)| contains(*rect, point))
+            .cloned()
+        {
+            self.open_filtered_received(rect, None, Some(&origin), force_menu);
         } else if let Some((rect, id)) = self
             .hits
             .received_machines

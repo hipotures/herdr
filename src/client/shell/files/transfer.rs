@@ -448,6 +448,7 @@ impl ClientShellState {
             Ok(Some(path)) if matches!(t.purpose, Purpose::ToQueue) => {
                 self.remember_received_file(
                     t.item.machine.id,
+                    None,
                     path.into(),
                     Some(t.item.selection.stamp),
                     false,

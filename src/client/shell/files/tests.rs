@@ -654,6 +654,7 @@ fn received_queue_can_be_reached_from_clipboard_without_pasting_into_a_pane() {
         .set_pane_surface(crate::client::shell::tests::surface());
     f.state.remember_received_file(
         f.remote.clone(),
+        None,
         "/cache/received.pdf".into(),
         None,
         false,
@@ -689,6 +690,7 @@ impl Fixture {
         let stamp = crate::file_transfer::browser::Stamp::new(&path.metadata().unwrap());
         self.state.remember_received_file(
             self.remote.clone(),
+            None,
             path.clone(),
             Some(stamp),
             true,

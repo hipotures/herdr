@@ -23,6 +23,7 @@ pub(crate) struct Receiver {
 }
 
 struct Incoming {
+    source_pane_id: Option<String>,
     id: String,
     name: String,
     size: u64,
@@ -90,6 +91,7 @@ impl Receiver {
         if incoming.direct != directory.is_some()
             || directory.is_some_and(|path| Some(path) != incoming.dir.parent())
             || part.transfer_id != incoming.id
+            || part.source_pane_id != incoming.source_pane_id
             || part.name != incoming.name
             || part.size != incoming.size
             || part.index != incoming.next
@@ -149,6 +151,7 @@ impl Incoming {
         let incoming = Self {
             direct,
             id: part.transfer_id.clone(),
+            source_pane_id: part.source_pane_id.clone(),
             name: part.name.clone(),
             size: part.size,
             next: 0,
@@ -252,6 +255,7 @@ mod tests {
         let start = index as usize * CHUNK_BYTES;
         let end = data.len().min(start + CHUNK_BYTES);
         FilePart {
+            source_pane_id: None,
             transfer_id: "a".repeat(32),
             index,
             name: "dowód nr 1.pdf".into(),
@@ -289,7 +293,7 @@ mod tests {
         let first = part(&data, 0);
         let mut receiver = Receiver::default();
         assert!(cache.send(&mut receiver, &part(&data, 1)).is_err());
-        for case in 0..6 {
+        for case in 0..7 {
             cache.send(&mut receiver, &first).unwrap();
             let mut last = part(&data, 1);
             match case {
@@ -298,6 +302,7 @@ mod tests {
                 2 => last.sha256 = Some("f".repeat(64)),
                 3 => last.data = STANDARD.encode([1]),
                 4 => last.data = "!@#$".into(),
+                5 => last.source_pane_id = Some("w1:p2".into()),
                 _ => last.index = 2,
             }
             assert!(cache.send(&mut receiver, &last).is_err());
