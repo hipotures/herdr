@@ -1075,7 +1075,16 @@ impl ClientShellState {
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
-            collapsed_endpoints: HashSet::new(),
+            collapsed_endpoints: preferences
+                .collapsed_machines
+                .iter()
+                .filter_map(|key| match key.as_str() {
+                    "local" => Some(ClientEndpointId::Local),
+                    other => crate::client::endpoint::ProfileId::parse(other.strip_prefix("ssh:")?)
+                        .ok()
+                        .map(ClientEndpointId::Ssh),
+                })
+                .collect(),
             mode: ClientShellMode::Terminal,
             navigate_workspace_id: None,
             pending_workspace_highlight: None,

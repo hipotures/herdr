@@ -48,7 +48,14 @@ impl ClientShellState {
             })
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
+        let mut collapsed_machines = self
+            .collapsed_endpoints
+            .iter()
+            .map(ClientEndpointId::storage_key)
+            .collect::<Vec<_>>();
+        collapsed_machines.sort();
         let preferences = preferences::ClientChromePreferences {
+            collapsed_machines,
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             sidebar_section_split: self
                 .sidebar_section_split_manual

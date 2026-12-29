@@ -7,6 +7,38 @@ use crate::client::endpoint::{
 };
 use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 
+#[test]
+fn machine_toggle_survives_reattach_and_profile_renames() {
+    let path =
+        std::env::temp_dir().join(format!("herdr-machine-toggle-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut profile = remote_profile();
+    let id = ClientEndpointId::Ssh(profile.id.clone());
+    let attach = |profile: &SavedSshEndpoint| {
+        let config =
+            ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        let mut state = ClientShellState::new(config);
+        state.set_endpoint_catalog(std::slice::from_ref(profile));
+        let rect = Rect::new(0, 0, 1, 1);
+        state.hits.machines.push(MachineHit {
+            rect,
+            status_badge: Rect::default(),
+            collapse_toggle: rect,
+            endpoint_id: id.clone(),
+        });
+        state
+    };
+    let mut state = attach(&profile);
+    assert!(state.collapsed_endpoints.is_empty());
+    assert!(state.handle_endpoint_machine_click((0, 0), &mut ClientShellInput::default()));
+    profile.label = "Renamed".into();
+    let mut restored = attach(&profile);
+    assert_eq!(restored.collapsed_endpoints, HashSet::from([id.clone()]));
+    assert!(restored.handle_endpoint_machine_click((0, 0), &mut ClientShellInput::default()));
+    assert!(attach(&profile).collapsed_endpoints.is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
 fn remote_profile() -> SavedSshEndpoint {
     SavedSshEndpoint {
         id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
