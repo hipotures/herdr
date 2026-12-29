@@ -1,4 +1,5 @@
 use super::*;
+use crate::client::endpoint::SavedSshEndpoint;
 use std::{
     env,
     os::unix::fs::{FileTypeExt, PermissionsExt},
@@ -27,7 +28,7 @@ fn program(name: &str) -> Option<PathBuf> {
 
 // Resolve %C using the same alias and configuration as the attached transport.
 // -G prints configuration locally and -O check can only talk to a live master.
-fn control_socket(target: &str) -> io::Result<PathBuf> {
+fn server_connection(target: &str) -> io::Result<(PathBuf, String)> {
     let template = crate::platform::shared_ssh_control_path(&crate::config::config_path(), target)?;
     let output = Command::new("ssh")
         .arg("-G")
@@ -70,26 +71,78 @@ fn control_socket(target: &str) -> io::Result<PathBuf> {
             "No live Herdr SSH master. Reconnect in Herdr first.",
         ));
     }
-    Ok(path)
+    Ok((path, remote_home(&config)))
 }
 
-fn ssh_wrapper(ssh: &Path, socket: &Path) -> String {
-    // Limit this adapter to MC's reserved host. Even if the socket disappears
-    // between lookup and use, ProxyCommand=false prevents a direct connection.
+// ssh -G already resolves User, even for an alias. Use the conventional
+// Linux home without opening another channel just to query the remote shell.
+fn remote_home(config: &str) -> String {
+    match config.lines().find_map(|s| s.strip_prefix("user ")) {
+        Some("root") => "/root".into(),
+        Some(user)
+            if !matches!(user, "" | "." | "..")
+                && user
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')) =>
+        {
+            format!("/home/{user}")
+        }
+        _ => "/".into(),
+    }
+}
+
+// MC parses the host as part of a URL. Never let a display name add
+// credentials, a port, a path or shell syntax to it.
+fn server_alias(machine: &SavedSshEndpoint) -> String {
+    let alias = machine
+        .label
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let alias = alias.trim_matches(['-', '.']);
+    if alias.is_empty() {
+        format!("machine-{}", &machine.id.as_str()[..8])
+    } else {
+        alias.to_owned()
+    }
+}
+
+fn ssh_wrapper(ssh: &Path, socket: &Path, alias: &str) -> String {
+    // Only intercept the MC shell VFS request for this profile. A short
+    // label may also be a login or an argument to an unrelated SSH command.
+    // The label never selects the connection, even if the socket disappears.
     format!(
         r#"#!/bin/sh
+command=
 for arg in "$@"; do
-    case "$arg" in
-        herdr-server)
+    host=$command
+    command=$arg
+done
+if [ "$host" = {alias} ]; then
+    case "$command" in
+        'echo SHELL:'*|'echo FISH:'*)
             exec {ssh} -F /dev/null -T -S {socket} -o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false herdr-server 'echo SHELL:; /bin/sh'
             ;;
     esac
-done
+fi
 exec {ssh} "$@"
 "#,
+        alias = quoted(alias),
         ssh = quoted(&ssh.to_string_lossy()),
         socket = quoted(&socket.to_string_lossy())
     )
+}
+
+fn server_shortcut(dir: &Path, machine: &SavedSshEndpoint) -> io::Result<Option<String>> {
+    let Ok((socket, home)) = server_connection(&machine.target) else {
+        return Ok(None);
+    };
+    let alias = server_alias(machine);
+    let ssh = program("ssh").ok_or_else(|| io::Error::other("OpenSSH is unavailable"))?;
+    fs::create_dir(dir.join("bin"))?;
+    executable(&dir.join("bin/ssh"), &ssh_wrapper(&ssh, &socket, &alias))?;
+    Ok(Some(format!("sh://{alias}{home}")))
 }
 
 fn profile(dir: &Path, home: &str, server: Option<&str>) -> io::Result<()> {
@@ -156,8 +209,7 @@ impl Window {
     pub(crate) fn open(
         rows: u16,
         cols: u16,
-        cwd: Option<String>,
-        target: Option<String>,
+        machine: Option<&SavedSshEndpoint>,
     ) -> io::Result<(Self, crate::pty::backend::SpawnedPty)> {
         let mc = program("mc")
             .ok_or_else(|| io::Error::other("Install Midnight Commander on the desktop"))?;
@@ -165,7 +217,6 @@ impl Window {
         let home = home
             .to_str()
             .ok_or_else(|| io::Error::other("Unsupported home directory"))?;
-        let socket = target.as_deref().and_then(|host| control_socket(host).ok());
         let path = Path::new("/tmp").join(format!(
             "herdr-mc-{}",
             crate::client::endpoint::ProfileId::generate()
@@ -173,16 +224,9 @@ impl Window {
         crate::platform::create_remote_private_dir(&path)?;
         let root = Root(path);
         let dir = &root.0;
-        let server = if let Some(socket) = socket {
-            let ssh = program("ssh").ok_or_else(|| io::Error::other("OpenSSH is unavailable"))?;
-            fs::create_dir(dir.join("bin"))?;
-            executable(&dir.join("bin/ssh"), &ssh_wrapper(&ssh, &socket))?;
-            Some(format!(
-                "sh://herdr-server{}",
-                cwd.as_deref().unwrap_or("/")
-            ))
-        } else {
-            None
+        let server = match machine {
+            Some(machine) => server_shortcut(dir, machine)?,
+            None => None,
         };
         profile(dir, home, server.as_deref())?;
         let listener = std::os::unix::net::UnixListener::bind(dir.join("queue.sock"))?;
@@ -218,10 +262,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reserved_host_can_only_open_a_mux_channel_even_if_the_socket_vanishes() {
-        let body = ssh_wrapper(Path::new("/bin/echo"), Path::new("/tmp/a b'master"));
+    fn server_url_tracks_the_desktop_label_and_ssh_login() {
+        let mut machine =
+            SavedSshEndpoint::new("GPU Bare Metal", "private-alias", "default").unwrap();
+        assert_eq!(server_alias(&machine), "GPU-Bare-Metal");
+        machine.label = "gpum".into();
+        let alias = server_alias(&machine);
+        let home = remote_home("host private-alias\nuser user\nhostname gpu\n");
+        assert_eq!(format!("sh://{alias}{home}"), "sh://gpum/home/user");
+        assert_eq!(remote_home("user root"), "/root");
+        assert_eq!(remote_home("user jane.doe"), "/home/jane.doe");
+        assert_eq!(remote_home("user ../bad"), "/");
+        assert_eq!(remote_home("user .."), "/");
+    }
+
+    #[test]
+    fn labels_cannot_change_mc_url_structure() {
+        let mut machine =
+            SavedSshEndpoint::new(" -a @Żółć:/b '$(test)' ", "gpu", "default").unwrap();
+        assert_eq!(server_alias(&machine), "a-Żółć-b-test");
+        machine.label = "📋".into();
+        assert_eq!(
+            server_alias(&machine),
+            format!("machine-{}", &machine.id.as_str()[..8])
+        );
+        machine.label = "a_b-2.example".into();
+        assert_eq!(server_alias(&machine), "a_b-2.example");
+    }
+
+    #[test]
+    fn mc_alias_can_only_open_a_mux_channel_even_if_the_socket_vanishes() {
+        let body = ssh_wrapper(Path::new("/bin/echo"), Path::new("/tmp/a b'master"), "gpum");
         let args = Command::new("/bin/sh")
-            .args(["-c", &body, "ssh", "-l", "user", "herdr-server", "ignored"])
+            .args([
+                "-c",
+                &body,
+                "ssh",
+                "-l",
+                "user",
+                "gpum",
+                "echo SHELL:; ignored",
+            ])
             .output()
             .unwrap();
         let line = String::from_utf8(args.stdout).unwrap();
@@ -230,6 +311,27 @@ mod tests {
         ));
         assert!(line.contains("herdr-server echo SHELL:; /bin/sh"));
         assert!(!line.contains("ignored"));
+        assert!(!line.contains("gpum"));
+    }
+
+    #[test]
+    fn an_unrelated_ssh_command_does_not_get_redirected_by_a_matching_label() {
+        let body = ssh_wrapper(Path::new("/bin/echo"), Path::new("/tmp/master"), "gpum");
+        for args in [
+            &["-l", "gpum", "other", "echo SHELL:; /bin/sh"][..],
+            &["gpum", "pwd"],
+            &["other", "gpum"],
+        ] {
+            let result = Command::new("/bin/sh")
+                .args(["-c", &body, "ssh"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(result.stdout).unwrap().trim(),
+                args.join(" ")
+            );
+        }
     }
 
     #[test]

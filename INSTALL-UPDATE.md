@@ -85,7 +85,13 @@ a location for the active side with the mouse, a number or F1–F3.
 | --- | --- |
 | 1 Clipboard | Shared Herdr history at /herdr:// |
 | 2 Local | Desktop home directory |
-| 3 Server | Clicked SSH pane's directory, when the connection is available |
+| 3 Server | Remote home directory on the clicked pane's SSH machine |
+
+Server uses the desktop machine label in the MC path. For example, a
+machine named `gpum` with SSH login `user` opens at `sh://gpum/home/user`.
+Spaces become hyphens. Reopen MC after renaming a machine. Each new MC
+starts with the standard Linux home path (`/home/<login>` or `/root` for
+root), independently of the shell's working directory.
 
 The shortcuts use MC's standard directory hotlist and mouse support.
 Use `Ctrl+\` to select an entry manually if the hotlist is clipped or you

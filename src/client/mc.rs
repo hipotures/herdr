@@ -1,7 +1,7 @@
 //! A local MC has its own PTY, independent of the server's pane process.
 //! The client loop is the only owner of the clipboard and pane projection.
 use super::{
-    endpoint::{ClientEndpointId, EndpointCatalog},
+    endpoint::{ClientEndpointId, EndpointCatalog, SavedSshEndpoint},
     ClientLoopEvent,
 };
 use crate::{
@@ -20,7 +20,6 @@ use tokio::sync::{mpsc, oneshot};
 pub(super) struct Launch {
     pub id: PaneId,
     pub endpoint: ClientEndpointId,
-    pub cwd: Option<String>,
     pub size: (u16, u16),
 }
 
@@ -75,10 +74,10 @@ type Started = (
 
 fn start(
     request: Launch,
-    target: Option<String>,
+    machine: Option<SavedSshEndpoint>,
     events: mpsc::Sender<ClientLoopEvent>,
 ) -> io::Result<Started> {
-    let Launch { id, cwd, size, .. } = request;
+    let Launch { id, size, .. } = request;
     let (cols, rows) = size;
     let (writer, _) = mpsc::channel(1);
     let emulator = crate::ghostty::Terminal::new(cols, rows, 0)
@@ -87,7 +86,7 @@ fn start(
         emulator,
         writer.clone(),
     )?));
-    let (window, pty) = Window::open(rows, cols, cwd, target)?;
+    let (window, pty) = Window::open(rows, cols, machine.as_ref())?;
     let (done, exit) = oneshot::channel();
     if let Err((mut child, err)) =
         crate::thread_spawn::spawn_named_with("mc-wait", pty.child, move |mut child| {
@@ -133,20 +132,20 @@ pub(super) fn launch(
     catalog: &EndpointCatalog,
     events: mpsc::Sender<ClientLoopEvent>,
 ) {
-    let target = match &request.endpoint {
+    let machine = match &request.endpoint {
         ClientEndpointId::Local => None,
         ClientEndpointId::Ssh(id) => catalog
             .ssh
             .iter()
             .find(|p| p.enabled && &p.id == id)
-            .map(|p| p.target.clone()),
+            .cloned(),
     };
     let id = request.id;
     tokio::spawn(async move {
         let reader = events.clone();
         let result = async {
             let (window, session, exit) =
-                tokio::task::spawn_blocking(move || start(request, target, reader))
+                tokio::task::spawn_blocking(move || start(request, machine, reader))
                     .await
                     .map_err(io::Error::other)??;
             if events

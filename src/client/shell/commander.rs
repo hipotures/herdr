@@ -317,15 +317,9 @@ impl ClientShellState {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
-        let Some(owner) = snapshot.panes.iter().find(|p| p.pane_id == pane) else {
+        if !snapshot.panes.iter().any(|p| p.pane_id == pane) {
             return;
-        };
-        let cwd = owner
-            .foreground_cwd
-            .as_ref()
-            .or(owner.cwd.as_ref())
-            .filter(|s| crate::file_transfer::browser::safe_path(s))
-            .cloned();
+        }
         let size = self
             .hits
             .panes
@@ -350,12 +344,7 @@ impl ClientShellState {
             alt: false,
             pending: None,
         });
-        self.mc_request = Some(Launch {
-            id,
-            endpoint,
-            cwd,
-            size,
-        });
+        self.mc_request = Some(Launch { id, endpoint, size });
         self.selection = None;
         self.clear_link_hover();
         out.repaint = true;

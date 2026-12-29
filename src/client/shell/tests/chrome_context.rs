@@ -535,9 +535,8 @@ fn midnight_commander_selects_the_clicked_machine_without_writing_to_the_pane() 
         return;
     }
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
-    let mut data = snapshot();
+    let data = snapshot();
     let id = data.panes[0].pane_id.clone();
-    data.panes[0].foreground_cwd = Some("/project with spaces".into());
     state.snapshot = Some(Box::new(data));
     for remote in [false, true] {
         let endpoint = if remote {
@@ -562,7 +561,6 @@ fn midnight_commander_selects_the_clicked_machine_without_writing_to_the_pane() 
         let launch = state.mc_request.take().unwrap();
         assert_eq!(state.commanders.last().unwrap().pane, id);
         assert_eq!(launch.endpoint, endpoint);
-        assert_eq!(launch.cwd.as_deref(), Some("/project with spaces"));
         assert!(out.requests.is_empty() && out.actions.is_empty());
     }
 }
