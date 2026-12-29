@@ -1,0 +1,500 @@
+//! Session-local file browser. A clipboard item is a reference, never file contents.
+use super::*;
+use crate::file_transfer::{
+    browser::{
+        printable, safe_path, EntryKey, Listing, Operation, Reply, Request, Response, Selection,
+        LIMIT,
+    },
+    MAX_BYTES,
+};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use std::time::{Duration, Instant};
+
+mod transfer;
+mod view;
+use transfer::Transfer;
+use view::Hits;
+
+const HISTORY: usize = 5;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Machine {
+    id: ClientEndpointId,
+    generation: u64,
+}
+
+#[derive(Clone)]
+struct Item {
+    machine: Machine,
+    selection: Selection,
+}
+
+struct Pending {
+    id: u64,
+    since: Instant,
+    machine: Machine,
+}
+
+impl Pending {
+    fn accepts(&self, id: u64, endpoint: &ClientEndpointId, generation: u64) -> bool {
+        self.id == id && &self.machine.id == endpoint && self.machine.generation == generation
+    }
+}
+
+#[derive(Default)]
+struct Panel {
+    machine: Option<Machine>,
+    listing: Option<Listing>,
+    pages: Vec<EntryKey>,
+    hidden: bool,
+    cursor: usize,
+    pending: Option<Pending>,
+    error: Option<String>,
+}
+
+impl Panel {
+    fn last(&self) -> usize {
+        self.listing
+            .as_ref()
+            .map_or(0, |l| l.entries.len() + usize::from(l.more))
+    }
+
+    fn path(&self) -> Option<String> {
+        self.listing.as_ref().map(|l| l.path.clone())
+    }
+
+    fn choose(&self) -> Result<Item, &'static str> {
+        let listing = self.listing.as_ref().ok_or("No directory")?;
+        let entry = self
+            .cursor
+            .checked_sub(1)
+            .and_then(|i| listing.entries.get(i))
+            .ok_or("Choose a file")?;
+        let stamp = entry
+            .stamp
+            .clone()
+            .ok_or("Select a regular, non-hidden file")?;
+        if stamp.size > MAX_BYTES {
+            return Err("File exceeds 100 MiB");
+        }
+        let path = join(&listing.path, &entry.key.name);
+        if !entry.key.file
+            || !crate::file_transfer::valid_name(&entry.key.name)
+            || !safe_path(&path)
+        {
+            return Err("Unsupported file name");
+        }
+        Ok(Item {
+            machine: self.machine.clone().ok_or("No machine")?,
+            selection: Selection { path, stamp },
+        })
+    }
+}
+
+fn join(dir: &str, name: &str) -> String {
+    format!("{}/{name}", dir.trim_end_matches('/'))
+}
+
+fn clean(text: &str) -> String {
+    if printable(text) {
+        text.chars().take(240).collect()
+    } else {
+        "Invalid display text".into()
+    }
+}
+
+struct Picker {
+    machines: Vec<Machine>,
+    cursor: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Files {
+    picker: Option<Picker>,
+    panels: [Panel; 2],
+    active: usize,
+    history: VecDeque<Item>,
+    clipboard: Option<usize>,
+    parent: Option<ClientContextMenuOverlay>,
+    target: Option<Machine>,
+    next_id: u64,
+    transfer: Option<Transfer>,
+    message: String,
+    pub(super) hits: Hits,
+}
+
+impl Files {
+    fn request(&mut self, machine: &Machine, op: Operation, out: &mut ClientShellInput) -> Pending {
+        self.next_id += 1;
+        let id = self.next_id;
+        out.actions.push(ClientShellAction::FileRequest {
+            endpoint_id: machine.id.clone(),
+            generation: machine.generation,
+            request: Box::new(Request { id, op }),
+        });
+        Pending {
+            id,
+            since: Instant::now(),
+            machine: machine.clone(),
+        }
+    }
+
+    fn load(&mut self, side: usize, path: Option<String>, out: &mut ClientShellInput) {
+        let panel = &mut self.panels[side];
+        panel.listing = None;
+        panel.cursor = 0;
+        panel.pending = None;
+        panel.error = None;
+        let Some(machine) = panel.machine.clone() else {
+            panel.error = Some("Offline · F6 to switch machine".into());
+            return;
+        };
+        let op = Operation::List {
+            path,
+            after: panel.pages.last().cloned(),
+            hidden: panel.hidden,
+        };
+        self.panels[side].pending = Some(self.request(&machine, op, out));
+    }
+
+    fn navigate(&mut self, path: Option<String>, out: &mut ClientShellInput) {
+        self.panels[self.active].pages.clear();
+        self.load(self.active, path, out);
+    }
+
+    fn remember(&mut self) {
+        match self.panels[self.active].choose() {
+            Err(why) => self.message = why.into(),
+            Ok(item) => {
+                self.message = format!("Clipboard · {}   Esc to close", item.selection.name());
+                self.history.retain(|old| {
+                    old.machine.id != item.machine.id || old.selection.path != item.selection.path
+                });
+                self.history.push_front(item);
+                self.history.truncate(HISTORY);
+            }
+        }
+    }
+
+    fn enter(&mut self, out: &mut ClientShellInput) {
+        let panel = &mut self.panels[self.active];
+        let Some(listing) = &panel.listing else {
+            return;
+        };
+        if panel.cursor == 0 {
+            if panel.pages.pop().is_some() {
+                let path = panel.path();
+                self.load(self.active, path, out);
+            } else {
+                let parent = listing.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let path = if parent.is_empty() { "/" } else { parent }.to_owned();
+                self.navigate(Some(path), out);
+            }
+        } else if let Some(entry) = listing.entries.get(panel.cursor - 1) {
+            if entry.key.file {
+                self.remember();
+            } else {
+                let path = join(&listing.path, &entry.key.name);
+                self.navigate(Some(path), out);
+            }
+        } else if let Some(last) = listing.entries.last().filter(|_| listing.more) {
+            panel.pages.push(last.key.clone());
+            let path = panel.path();
+            self.load(self.active, path, out);
+        }
+    }
+}
+
+impl ClientShellState {
+    fn file_machine(&self, id: &ClientEndpointId) -> Option<Machine> {
+        let endpoint = self
+            .endpoints
+            .iter()
+            .find(|e| &e.endpoint_id == id && e.status == ClientEndpointStatus::Online)?;
+        Some(Machine {
+            id: id.clone(),
+            generation: endpoint.snapshot_generation?,
+        })
+    }
+
+    pub(super) fn open_files(
+        &mut self,
+        menu: ClientContextMenuOverlay,
+        clipboard: bool,
+        out: &mut ClientShellInput,
+    ) {
+        let ClientContextMenuTarget::Pane { ref pane_id, .. } = menu.target else {
+            return;
+        };
+        out.repaint = true;
+        let target = self.file_machine(&self.active_endpoint_id);
+        let cwd = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.panes.iter().find(|p| p.pane_id == *pane_id))
+            .and_then(|p| p.foreground_cwd.as_ref().or(p.cwd.as_ref()))
+            .filter(|s| safe_path(s))
+            .cloned();
+        self.files.picker = None;
+        self.files.message.clear();
+        self.files.transfer = None;
+        self.files.clipboard = clipboard.then_some(0);
+        self.files.parent = Some(menu);
+        self.files.target = target.clone();
+        self.overlay = Some(ClientShellOverlay::Files);
+        if !clipboard {
+            let other = if self.active_endpoint_id.is_local() {
+                self.endpoints
+                    .iter()
+                    .find_map(|e| {
+                        (!e.endpoint_id.is_local())
+                            .then(|| self.file_machine(&e.endpoint_id))
+                            .flatten()
+                    })
+                    .or_else(|| target.clone())
+            } else {
+                self.file_machine(&ClientEndpointId::Local)
+            };
+            self.files.active = 0;
+            self.files.panels = [
+                Panel {
+                    machine: target,
+                    ..Default::default()
+                },
+                Panel {
+                    machine: other,
+                    ..Default::default()
+                },
+            ];
+            self.files.load(0, cwd, out);
+            self.files.load(1, None, out);
+        }
+    }
+
+    fn pick_file_machine(&mut self, side: usize) {
+        let machines: Vec<_> = self
+            .endpoints
+            .iter()
+            .filter_map(|e| self.file_machine(&e.endpoint_id))
+            .collect();
+        if machines.is_empty() {
+            return;
+        }
+        self.files.active = side;
+        let cursor = machines
+            .iter()
+            .position(|m| Some(m) == self.files.panels[side].machine.as_ref())
+            .unwrap_or_default();
+        self.files.picker = Some(Picker { machines, cursor });
+    }
+
+    fn machine_picker_key(&mut self, key: KeyCode, out: &mut ClientShellInput) {
+        let Some(picker) = &mut self.files.picker else {
+            return;
+        };
+        let last = picker.machines.len() - 1;
+        match key {
+            KeyCode::Esc => self.files.picker = None,
+            KeyCode::Up => picker.cursor = picker.cursor.saturating_sub(1),
+            KeyCode::Down => picker.cursor = (picker.cursor + 1).min(last),
+            KeyCode::Home => picker.cursor = 0,
+            KeyCode::End => picker.cursor = last,
+            KeyCode::Enter => {
+                let machine = picker.machines[picker.cursor].clone();
+                self.files.picker = None;
+                let side = self.files.active;
+                if self.file_machine(&machine.id).as_ref() != Some(&machine) {
+                    self.files.message = "Machine disconnected. Open the list again.".into();
+                } else if self.files.panels[side].machine.as_ref() != Some(&machine) {
+                    self.files.panels[side] = Panel {
+                        machine: Some(machine),
+                        ..Default::default()
+                    };
+                    self.files.load(side, None, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn files_key(
+        &mut self,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        out: &mut ClientShellInput,
+    ) {
+        out.repaint = true;
+        if self.files.picker.is_some() {
+            self.machine_picker_key(key, out);
+            return;
+        }
+        if key == KeyCode::Esc || (key == KeyCode::Left && self.files.clipboard.is_some()) {
+            if self.files.transfer.is_some() {
+                self.files.cancel(out);
+                return;
+            }
+            self.overlay = if self.files.clipboard.is_some() {
+                self.files
+                    .parent
+                    .take()
+                    .map(ClientShellOverlay::ContextMenu)
+            } else {
+                None
+            };
+            return;
+        }
+        if self.files.transfer.is_some() {
+            return;
+        }
+        self.files.message.clear();
+        if let Some(current) = self.files.clipboard {
+            let last = self.files.history.len().saturating_sub(1);
+            match key {
+                KeyCode::Up => self.files.clipboard = Some(current.saturating_sub(1)),
+                KeyCode::Down => self.files.clipboard = Some((current + 1).min(last)),
+                KeyCode::Enter => self.start_file_transfer(Some(current), out),
+                KeyCode::Char(n @ '1'..='5') => {
+                    self.start_file_transfer(Some(n as usize - '1' as usize), out)
+                }
+                KeyCode::Delete => {
+                    self.files.history.remove(current);
+                    self.files.clipboard = Some(current.min(last.saturating_sub(1)));
+                }
+                _ => {}
+            }
+            return;
+        }
+        let side = self.files.active;
+        let panel = &mut self.files.panels[side];
+        let page = self.files.hits.rows[side].height.max(1) as usize;
+        match key {
+            KeyCode::Tab | KeyCode::BackTab => self.files.active ^= 1,
+            KeyCode::Left => self.files.active = 0,
+            KeyCode::Right => self.files.active = 1,
+            KeyCode::Up => panel.cursor = panel.cursor.saturating_sub(1),
+            KeyCode::Down => panel.cursor = (panel.cursor + 1).min(panel.last()),
+            KeyCode::PageUp => panel.cursor = panel.cursor.saturating_sub(page),
+            KeyCode::PageDown => panel.cursor = (panel.cursor + page).min(panel.last()),
+            KeyCode::Home => panel.cursor = 0,
+            KeyCode::End => panel.cursor = panel.last(),
+            KeyCode::Backspace => {
+                panel.cursor = 0;
+                self.files.enter(out);
+            }
+            KeyCode::Enter if !modifiers.contains(KeyModifiers::SHIFT) => self.files.enter(out),
+            KeyCode::Enter | KeyCode::F(2) | KeyCode::Char(' ') => self.files.remember(),
+            KeyCode::F(5) => self.start_file_transfer(None, out),
+            KeyCode::F(6) => self.pick_file_machine(side),
+            KeyCode::Char('~') => self.files.navigate(None, out),
+            KeyCode::F(4) | KeyCode::Char('.') | KeyCode::F(9) => {
+                if key != KeyCode::F(9) {
+                    panel.hidden = !panel.hidden;
+                }
+                let path = panel.path();
+                self.files.navigate(path, out);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn files_mouse(&mut self, mouse: MouseEvent, out: &mut ClientShellInput) {
+        let point = (mouse.column, mouse.row);
+        let left = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        let scroll = match mouse.kind {
+            MouseEventKind::ScrollUp => Some(KeyCode::Up),
+            MouseEventKind::ScrollDown => Some(KeyCode::Down),
+            _ => None,
+        };
+        if let Some(picker) = &mut self.files.picker {
+            let rect = self.files.hits.rows[0];
+            if let Some(key) = scroll {
+                self.files_key(key, KeyModifiers::NONE, out);
+            } else if contains(rect, point) && (left || mouse.kind == MouseEventKind::Moved) {
+                let index = self.files.hits.top[0] + usize::from(point.1 - rect.y);
+                if index < picker.machines.len() {
+                    picker.cursor = index;
+                    out.repaint = true;
+                    if left {
+                        self.machine_picker_key(KeyCode::Enter, out);
+                    }
+                }
+            } else if left {
+                self.files.picker = None;
+                out.repaint = true;
+            }
+            return;
+        }
+        if left && self.files.transfer.is_none() {
+            if let Some(side) = self
+                .files
+                .hits
+                .headers
+                .iter()
+                .position(|rect| contains(*rect, point))
+            {
+                self.pick_file_machine(side);
+                out.repaint = true;
+                return;
+            }
+        }
+        if left && !contains(self.files.hits.area, point) {
+            if self.files.transfer.is_some() {
+                self.files.cancel(out);
+            } else {
+                self.overlay = None;
+            }
+            out.repaint = true;
+            return;
+        }
+        if left {
+            if let Some((_, key)) = self
+                .files
+                .hits
+                .buttons
+                .iter()
+                .find(|(rect, _)| contains(*rect, point))
+            {
+                self.files_key(*key, KeyModifiers::NONE, out);
+                return;
+            }
+        }
+        if self.files.transfer.is_some() {
+            return;
+        }
+        for side in 0..2 {
+            let rows = self.files.hits.rows[side];
+            if !contains(rows, point) {
+                continue;
+            }
+            if self.files.clipboard.is_none() && (left || scroll.is_some()) {
+                self.files.active = side;
+            }
+            if let Some(key) = scroll {
+                self.files_key(key, KeyModifiers::NONE, out);
+                return;
+            }
+            let row = self.files.hits.top[side] + (point.1 - rows.y) as usize;
+            if self.files.clipboard.is_some() {
+                if row < self.files.history.len() && (left || mouse.kind == MouseEventKind::Moved) {
+                    self.files.clipboard = Some(row);
+                    out.repaint = true;
+                    if left {
+                        self.start_file_transfer(Some(row), out);
+                    }
+                }
+            } else if left && row <= self.files.panels[side].last() {
+                self.files.panels[side].cursor = row;
+                out.repaint = true;
+                if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.files.remember();
+                } else if self.files.panels[side].choose().is_err() {
+                    self.files.enter(out);
+                }
+            }
+            return;
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

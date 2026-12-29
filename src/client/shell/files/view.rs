@@ -1,0 +1,328 @@
+use super::super::render::{display_width, panel, put_text};
+use super::*;
+
+#[derive(Default)]
+pub(in crate::client::shell) struct Hits {
+    pub(in crate::client::shell) area: Rect,
+    pub(super) rows: [Rect; 2],
+    pub(super) headers: [Rect; 2],
+    pub(super) top: [usize; 2],
+    pub(super) buttons: Vec<(Rect, KeyCode)>,
+}
+
+fn line(buffer: &mut Buffer, rect: Rect, text: &str, style: Style) {
+    buffer.set_style(rect, style);
+    put_text(buffer, rect.x, rect.y, rect.width, text, style);
+}
+
+fn size(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{:.1} MiB", bytes as f64 / 1048576.)
+    } else if bytes >= 1024 {
+        format!("{} KiB", bytes.div_ceil(1024))
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn tail(text: &str, width: u16) -> String {
+    if display_width(text) <= width {
+        return text.to_owned();
+    }
+    let mut start = text.len();
+    let mut left = width.saturating_sub(1);
+    for (i, c) in text.char_indices().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) as u16;
+        if w > left {
+            break;
+        }
+        left -= w;
+        start = i;
+    }
+    format!("…{}", &text[start..])
+}
+
+fn row(rect: Rect, n: u16) -> Rect {
+    Rect::new(rect.x, rect.y + n, rect.width, 1)
+}
+
+impl ClientShellState {
+    pub(in crate::client::shell) fn render_files(&self, b: &mut Buffer) -> Hits {
+        let p = &self.config.palette;
+        let f = &self.files;
+        let base = Style::default().fg(p.text).bg(p.panel_bg);
+        let title = base.fg(p.accent).add_modifier(Modifier::BOLD);
+        let highlight = base
+            .bg(p.accent)
+            .fg(panel_contrast_fg(p))
+            .add_modifier(Modifier::BOLD);
+        let screen = b.area;
+        let mut hits = Hits::default();
+        if screen.width < 24 || screen.height < 7 {
+            hits.area = screen;
+            if !screen.is_empty() {
+                line(b, row(screen, 0), "Enlarge window · Esc", highlight);
+            }
+            return hits;
+        }
+        let status = f
+            .transfer
+            .as_ref()
+            .map(Transfer::progress)
+            .unwrap_or_else(|| f.message.clone());
+        if let Some(picker) = &f.picker {
+            let width = screen.width.min(54);
+            let height = screen.height.min(4 + picker.machines.len() as u16);
+            hits.area = Rect::new(
+                screen.x + (screen.width - width) / 2,
+                screen.y + (screen.height - height) / 2,
+                width,
+                height,
+            );
+            let Some(inner) = panel(b, hits.area, p.accent, p.panel_bg) else {
+                return hits;
+            };
+            let count = inner.height - 2;
+            let top = (picker.cursor + 1).saturating_sub(count as usize);
+            hits.rows[0] = Rect::new(inner.x, inner.y + 1, inner.width, count);
+            hits.top[0] = top;
+            line(
+                b,
+                row(inner, 0),
+                if f.active == 0 {
+                    " Left panel · machine"
+                } else {
+                    " Right panel · machine"
+                },
+                title,
+            );
+            for (i, machine) in picker
+                .machines
+                .iter()
+                .enumerate()
+                .skip(top)
+                .take(count as usize)
+            {
+                let name = clean(self.endpoint_label(&machine.id));
+                line(
+                    b,
+                    row(inner, 1 + (i - top) as u16),
+                    &format!(" {name}"),
+                    if i == picker.cursor { highlight } else { base },
+                );
+            }
+            line(
+                b,
+                row(inner, inner.height - 1),
+                " ↑↓ choose   Enter select   Esc back",
+                title,
+            );
+            return hits;
+        }
+        if let Some(selected) = f.clipboard {
+            let width = screen.width.min(72);
+            let height = screen.height.min(5 + f.history.len().max(1) as u16);
+            let (x, y) = f
+                .parent
+                .as_ref()
+                .map_or((screen.x, screen.y), |menu| (menu.x, menu.y));
+            hits.area = Rect::new(
+                x.min(screen.right() - width),
+                y.min(screen.bottom() - height),
+                width,
+                height,
+            );
+            let Some(inner) = panel(b, hits.area, p.accent, p.panel_bg) else {
+                return hits;
+            };
+            line(b, row(inner, 0), " Clipboard   ›   Paste file path", title);
+            let count = inner.height - 3;
+            let top = (selected + 1).saturating_sub(count as usize);
+            hits.rows[0] = Rect::new(inner.x, inner.y + 1, inner.width, count);
+            hits.top[0] = top;
+            if f.history.is_empty() {
+                line(
+                    b,
+                    row(inner, 1),
+                    " Empty · open Files and press Shift+Enter",
+                    base,
+                );
+            }
+            for (i, item) in f.history.iter().enumerate().skip(top).take(count as usize) {
+                let machine = clean(self.endpoint_label(&item.machine.id));
+                let label = format!(
+                    " {}  {}   ·   {}   {}",
+                    i + 1,
+                    item.selection.name(),
+                    machine,
+                    size(item.selection.stamp.size)
+                );
+                line(
+                    b,
+                    row(inner, 1 + (i - top) as u16),
+                    &label,
+                    if i == selected { highlight } else { base },
+                );
+            }
+            let detail = if !status.is_empty() {
+                status
+            } else {
+                f.history
+                    .get(selected)
+                    .map_or_else(String::new, |item| tail(&item.selection.path, inner.width))
+            };
+            line(
+                b,
+                row(inner, inner.height - 2),
+                &detail,
+                base.fg(p.overlay1),
+            );
+            line(
+                b,
+                row(inner, inner.height - 1),
+                " 1–5 paste   Del forget   ← back   Esc cancel",
+                title,
+            );
+            return hits;
+        }
+
+        hits.area = screen;
+        let mid = screen.width / 2;
+        for (i, side) in f.panels.iter().enumerate() {
+            let area = Rect::new(
+                if i == 0 { screen.x } else { screen.x + mid },
+                screen.y,
+                if i == 0 { mid } else { screen.width - mid },
+                screen.height - 2,
+            );
+            let active = i == f.active;
+            let Some(inner) = panel(
+                b,
+                area,
+                if active { p.accent } else { p.overlay0 },
+                p.panel_bg,
+            ) else {
+                continue;
+            };
+            let machine = side
+                .machine
+                .as_ref()
+                .map_or_else(|| "Offline".into(), |m| clean(self.endpoint_label(&m.id)));
+            let head = if active { highlight } else { title };
+            line(b, row(inner, 0), &format!(" {machine}  ▾"), head);
+            hits.headers[i] = row(inner, 0);
+            let Some(listing) = &side.listing else {
+                line(
+                    b,
+                    row(inner, 1),
+                    side.error.as_deref().unwrap_or("Loading…"),
+                    base,
+                );
+                continue;
+            };
+            line(b, row(inner, 1), &tail(&listing.path, inner.width), title);
+            let rows = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+            let top = (side.cursor + 1).saturating_sub(rows.height as usize);
+            hits.rows[i] = rows;
+            hits.top[i] = top;
+            for delta in 0..rows.height {
+                let index = top + delta as usize;
+                if index > side.last() {
+                    break;
+                }
+                let r = row(rows, delta);
+                let mut style = if side.cursor == index {
+                    if active {
+                        highlight
+                    } else {
+                        base.add_modifier(Modifier::UNDERLINED)
+                    }
+                } else {
+                    base
+                };
+                if index == 0 {
+                    line(
+                        b,
+                        r,
+                        if side.pages.is_empty() {
+                            " ↰  .."
+                        } else {
+                            " ‹  Previous page"
+                        },
+                        style,
+                    );
+                } else if let Some(entry) = listing.entries.get(index - 1) {
+                    if !entry.key.file && index != side.cursor {
+                        style = title;
+                    }
+                    let extra = if !entry.key.file {
+                        "<DIR>".into()
+                    } else {
+                        entry
+                            .stamp
+                            .as_ref()
+                            .map_or_else(|| "—".into(), |s| size(s.size))
+                    };
+                    let right = if r.width > 22 {
+                        display_width(&extra).min(r.width / 2)
+                    } else {
+                        0
+                    };
+                    b.set_style(r, style);
+                    put_text(
+                        b,
+                        r.x + 1,
+                        r.y,
+                        r.width.saturating_sub(right + 2),
+                        &entry.key.name,
+                        style,
+                    );
+                    put_text(b, r.right() - right, r.y, right, &extra, style);
+                } else {
+                    line(b, r, " ›  Next page", style);
+                }
+            }
+        }
+        let text = if !status.is_empty() {
+            status
+        } else if let Ok(item) = f.panels[f.active].choose() {
+            format!(" Shift+Enter → Clipboard   {}", item.selection.path)
+        } else {
+            " Tab switch panel   Enter open   Backspace up   ~ home".into()
+        };
+        for offset in [2, 1] {
+            for x in screen.x..screen.right() {
+                b[(x, screen.bottom() - offset)]
+                    .set_symbol(" ")
+                    .set_style(base);
+            }
+        }
+        line(b, row(screen, screen.height - 2), &text, base);
+        let mut x = screen.x;
+        for (key, label) in [
+            (KeyCode::F(2), " F2 Clipboard "),
+            (
+                KeyCode::F(5),
+                if f.active == 0 {
+                    " F5 Copy → "
+                } else {
+                    " F5 Copy ← "
+                },
+            ),
+            (KeyCode::F(6), " F6 Machine "),
+            (KeyCode::F(4), " F4 Hidden "),
+            (KeyCode::F(9), " F9 Reload "),
+            (KeyCode::Esc, " Esc Close "),
+        ] {
+            let w = display_width(label);
+            if w > screen.right().saturating_sub(x) {
+                break;
+            }
+            let r = Rect::new(x, screen.bottom() - 1, w, 1);
+            line(b, r, label, highlight);
+            hits.buttons.push((r, key));
+            x = x.saturating_add(w + 1);
+        }
+        hits
+    }
+}

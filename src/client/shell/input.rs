@@ -709,6 +709,14 @@ impl ClientShellState {
                     self.record_binding(binding, outcome);
                     return None;
                 }
+                if key.modifiers.is_empty() && matches!(key.code, KeyCode::F(2) | KeyCode::F(3)) {
+                    if let Some(pane_id) = self.focused_pane_id() {
+                        self.open_pane_context_menu(pane_id, 2, 2);
+                        if let Some(ClientShellOverlay::ContextMenu(menu)) = self.overlay.take() {
+                            self.open_files(menu, key.code == KeyCode::F(3), outcome);
+                        }
+                    }
+                }
                 self.mode = return_mode;
                 outcome.repaint = true;
                 None

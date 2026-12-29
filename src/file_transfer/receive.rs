@@ -30,6 +30,7 @@ struct Incoming {
     dir: PathBuf,
     file: File,
     digest: Sha256,
+    direct: bool,
 }
 
 impl Drop for Incoming {
@@ -49,10 +50,36 @@ impl Receiver {
         Ok(Some((path, copied)))
     }
 
+    /// Explicit copy into a chosen directory, or private staging for a pane.
+    /// Never change the system clipboard or prune the user's directory.
+    pub(super) fn stage(
+        &mut self,
+        part: &FilePart,
+        directory: Option<&Path>,
+    ) -> Result<Option<PathBuf>, String> {
+        self.receive_inner(
+            part,
+            || match directory {
+                Some(path) => Ok(path.to_owned()),
+                None => crate::platform::file_receive_root(),
+            },
+            directory,
+        )
+    }
+
     fn receive(
         &mut self,
         part: &FilePart,
         root: impl FnOnce() -> io::Result<PathBuf>,
+    ) -> Result<Option<PathBuf>, String> {
+        self.receive_inner(part, root, None)
+    }
+
+    fn receive_inner(
+        &mut self,
+        part: &FilePart,
+        root: impl FnOnce() -> io::Result<PathBuf>,
+        directory: Option<&Path>,
     ) -> Result<Option<PathBuf>, String> {
         // Taking ownership first ensures every error discards a partial transfer.
         let current = self.current.take();
@@ -60,11 +87,13 @@ impl Receiver {
         let mut incoming = if part.index == 0 {
             drop(current);
             let root = root().map_err(|err| err.to_string())?;
-            Incoming::start(&root, part).map_err(|err| err.to_string())?
+            Incoming::start(&root, part, directory.is_some()).map_err(|err| err.to_string())?
         } else {
             current.ok_or("file transfer must start at index 0")?
         };
-        if part.transfer_id != incoming.id
+        if incoming.direct != directory.is_some()
+            || directory.is_some_and(|path| Some(path) != incoming.dir.parent())
+            || part.transfer_id != incoming.id
             || part.name != incoming.name
             || part.size != incoming.size
             || part.index != incoming.next
@@ -96,26 +125,33 @@ impl Receiver {
         }
 
         // Publish only verified files, without overwriting an existing name.
-        let dest = incoming.dir.join(&incoming.name);
+        let dest = directory.unwrap_or(&incoming.dir).join(&incoming.name);
         fs::hard_link(incoming.dir.join(PARTIAL), &dest).map_err(|err| err.to_string())?;
         Ok(Some(dest))
     }
 }
 
 impl Incoming {
-    fn start(root: &Path, part: &FilePart) -> io::Result<Self> {
+    fn start(root: &Path, part: &FilePart, direct: bool) -> io::Result<Self> {
         // Serialize quota reservations across local Herdr clients. The sparse
         // file counts its entire advertised size even while data is in flight.
-        let guard = File::open(root)?;
-        guard.try_lock()?;
-        reserve_space(root, part.size)?;
-        let dir = root.join(format!("transfer-{}", part.transfer_id));
+        let _guard = if direct {
+            None
+        } else {
+            let guard = File::open(root)?;
+            guard.try_lock()?;
+            reserve_space(root, part.size)?;
+            Some(guard)
+        };
+        let prefix = if direct { ".herdr-copy-" } else { "transfer-" };
+        let dir = root.join(format!("{prefix}{}", part.transfer_id));
         crate::platform::create_remote_private_dir(&dir)?;
         let file =
             crate::platform::create_private_state_file(&dir.join(PARTIAL)).inspect_err(|_| {
                 let _ = fs::remove_dir(&dir);
             })?;
         let incoming = Self {
+            direct,
             id: part.transfer_id.clone(),
             name: part.name.clone(),
             size: part.size,

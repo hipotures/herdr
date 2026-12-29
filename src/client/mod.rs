@@ -2351,6 +2351,36 @@ async fn run_client_loop(
                         }
                     }
                     ServerMessage::EndpointControl { kind, data } => {
+                        if kind == crate::file_transfer::browser::KIND {
+                            if !state.presentation_frozen && pending_activation.is_none() {
+                                if let Some(shell) = state.shell.as_mut() {
+                                    let outcome =
+                                        shell.receive_files_reply(&endpoint_id, generation, &data);
+                                    let frame = outcome
+                                        .repaint
+                                        .then(|| {
+                                            shell.compose(
+                                                state.reported_size.0,
+                                                state.reported_size.1,
+                                            )
+                                        })
+                                        .flatten();
+                                    if finish_client_shell_input(
+                                        &mut state,
+                                        outcome,
+                                        frame,
+                                        &mut write_stream,
+                                        &mut pending_activation,
+                                        &mut endpoint_commands,
+                                        &mut prefix_input_source,
+                                        &mut scheduled_activation,
+                                    )? {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         if kind == crate::file_transfer::PART_KIND {
                             if !state.presentation_frozen && pending_activation.is_none() {
                                 file_inbox.receive(
@@ -2619,6 +2649,7 @@ async fn run_client_loop(
                         }
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
+                            | shell.tick_files(now)
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_machine_connection(now)

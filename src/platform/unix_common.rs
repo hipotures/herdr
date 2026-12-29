@@ -400,6 +400,11 @@ pub(crate) fn create_remote_ssh_config_dir(control_socket_name: &str) -> std::io
     ))
 }
 
+pub(crate) fn transfer_identity(info: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
+}
+
 pub(crate) fn open_file_for_transfer(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
 

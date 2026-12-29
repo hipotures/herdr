@@ -1010,6 +1010,42 @@ fn client_read_loop(
     client_read_loop_with_endpoint_controls(stream, client_id, server_event_tx, should_quit, None)
 }
 
+/// Keep slow directory scans and file I/O off both the runtime and input loop.
+/// A connection gets at most one worker, created only when the feature is used.
+fn start_file_worker(
+    writer: ClientControlWriter,
+) -> io::Result<std::sync::mpsc::SyncSender<String>> {
+    use crate::file_transfer::browser::{Service, KIND};
+    let (tx, rx) = std::sync::mpsc::sync_channel::<String>(4);
+    crate::thread_spawn::spawn_named("herdr-files", move || {
+        let mut service = Service::default();
+        loop {
+            let data = match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(data) => data,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    service = Service::default();
+                    continue;
+                }
+            };
+            let Some(data) = service.respond(&data) else {
+                continue;
+            };
+            let response = ServerMessage::EndpointControl {
+                kind: KIND.into(),
+                data,
+            };
+            let mut framed = Vec::new();
+            if protocol::write_message(&mut framed, &response).is_err()
+                || writer.send(framed).is_err()
+            {
+                break;
+            }
+        }
+    })?;
+    Ok(tx)
+}
+
 fn client_read_loop_with_endpoint_controls(
     mut stream: LocalStream,
     client_id: u64,
@@ -1017,6 +1053,7 @@ fn client_read_loop_with_endpoint_controls(
     should_quit: &Arc<AtomicBool>,
     endpoint_control_writer: Option<&ClientControlWriter>,
 ) -> io::Result<()> {
+    let mut files = None;
     while !should_quit.load(Ordering::Acquire) {
         #[cfg(unix)]
         let message = protocol::read_message(
@@ -1348,6 +1385,24 @@ fn client_read_loop_with_endpoint_controls(
                         message,
                     },
                 }
+            }
+            ClientMessage::EndpointControl { kind, data }
+                if kind == crate::file_transfer::browser::KIND =>
+            {
+                let Some(writer) = endpoint_control_writer else {
+                    continue;
+                };
+                if data.len() > crate::file_transfer::browser::LIMIT {
+                    continue;
+                }
+                if files.is_none() {
+                    files = start_file_worker(writer.clone()).ok();
+                }
+                if let Some(worker) = &files {
+                    // A saturated peer can time out its own requests, never stall input.
+                    let _ = worker.try_send(data);
+                }
+                continue;
             }
             ClientMessage::EndpointControl { kind, data }
                 if kind == crate::file_transfer::ACK_KIND =>

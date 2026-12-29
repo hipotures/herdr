@@ -67,6 +67,8 @@ impl ClientContextMenuOverlay {
                     item("Split right", Action::SplitRight),
                     item("Split down", Action::SplitDown),
                     item("Zoom", Action::Zoom),
+                    item("Files…", Action::Files),
+                    item("Clipboard  ▶", Action::Clipboard),
                     item(
                         if *right_click_passthrough {
                             "Use Herdr right-click menu"
@@ -191,6 +193,13 @@ impl ClientShellState {
             outcome.repaint = true;
             return;
         };
+        if matches!(
+            action,
+            ClientContextMenuAction::Files | ClientContextMenuAction::Clipboard
+        ) {
+            self.open_files(menu, action == ClientContextMenuAction::Clipboard, outcome);
+            return;
+        }
         match menu.target {
             ClientContextMenuTarget::Workspace {
                 workspace_id,

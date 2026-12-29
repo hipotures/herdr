@@ -40,6 +40,38 @@ pub(super) fn dispatch_client_shell_actions(
                     repaint |= shell.cancel_endpoint_request(&request.id);
                 }
             }
+            shell::ClientShellAction::FileRequest {
+                endpoint_id,
+                generation,
+                request,
+            } => {
+                use crate::file_transfer::browser::KIND;
+                let supported = endpoints
+                    .connection(&endpoint_id)
+                    .is_some_and(|connection| {
+                        connection.generation == generation
+                            && connection.negotiation.supports_capability(KIND)
+                    });
+                if supported
+                    && serde_json::to_string(&request).is_ok_and(|data| {
+                        endpoints.send_to(
+                            &endpoint_id,
+                            &ClientMessage::EndpointControl {
+                                kind: KIND.into(),
+                                data,
+                            },
+                        ) == endpoint::EndpointSendOutcome::Sent
+                    })
+                {
+                    continue;
+                }
+                if let Some(shell) = shell.as_deref_mut() {
+                    repaint |= shell.file_request_failed(
+                        request.id,
+                        "Files unavailable. Check the connection and Herdr version.",
+                    );
+                }
+            }
             shell::ClientShellAction::ClipboardWrite(bytes) => {
                 crate::selection::write_osc52_bytes(&bytes);
             }

@@ -448,8 +448,13 @@ pub(crate) mod unix_image_files;
 pub(crate) use unix_common::{
     begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup,
     local_stream_peer_description, open_file_for_transfer, spawn_server_signal_monitor,
-    RemoteBridgeWake,
+    transfer_identity, RemoteBridgeWake,
 };
+
+#[cfg(not(unix))]
+pub(crate) fn transfer_identity(_: &std::fs::Metadata) -> (u64, u64, i64, i64) {
+    (0, 0, 0, 0)
+}
 
 #[cfg(not(unix))]
 pub(crate) fn open_file_for_transfer(path: &std::path::Path) -> std::io::Result<std::fs::File> {

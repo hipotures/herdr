@@ -15,10 +15,27 @@ there. Start new work from `master` and merge it back after verification.
 | `master` | Integrated build, including the earlier fork patches and file transfers |
 | `fork/improvements` | Historical checkpoint before file transfers |
 | `feat/herdr-drop` | File transfer checkpoint for comparisons before performance changes |
-| `perf/herdr-runtime` | Runtime measurements and optimizations in progress |
+| `perf/herdr-runtime` | Runtime optimizations integrated into master |
+| `feat/herdr-files` | Two-panel file browser, clipboard and saved machine expansion state |
 
-Use `git log --oneline master..perf/herdr-runtime` to see which performance
-changes are still pending. Switching branches does not update a running server.
+Switching branches does not update a running server.
+
+## Browse and paste files between panes
+
+Update the Linux desktop client and both participating Herdr servers. Right-click
+a pane and choose **Files…** or press the Herdr prefix followed by F2. Use F6
+or click a panel header to select a connected machine. Tab switches panels.
+Shift+Enter or F2 adds a file reference to Herdr's own clipboard. Close with Esc.
+
+In the destination pane, use **Clipboard ▶** or prefix followed by F3 and
+pick one of the five recent items. Pasting transfers the file if needed, verifies
+it and inserts the path without pressing Enter. The receiving agent must support
+file paths. F5 instead copies a file immediately to the opposite directory.
+Read the [file browser instructions](docs/next/website/src/content/docs/connecting-machines.mdx#switch-between-machines)
+for limits. This workflow leaves the desktop clipboard unchanged.
+
+The desktop client also remembers collapsed machine rows across restarts.
+Collapse each machine once after installing this version.
 
 ## Send a file over an existing connection
 

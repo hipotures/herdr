@@ -595,6 +595,10 @@ impl ClientShellState {
             return;
         }
 
+        if matches!(self.overlay, Some(ClientShellOverlay::Files)) {
+            self.files_key(key.code, key.modifiers, outcome);
+            return;
+        }
         if self.route_settings_key(key, outcome) {
             return;
         }
@@ -613,8 +617,16 @@ impl ClientShellState {
                     self.move_context_menu_selection(1);
                     outcome.repaint = true;
                 }
-                KeyCode::Enter => {
+                KeyCode::Enter | KeyCode::Right => {
                     let highlighted = match self.overlay.as_ref() {
+                        Some(ClientShellOverlay::ContextMenu(menu))
+                            if key.code == KeyCode::Right
+                                && !menu.items().get(menu.highlighted).is_some_and(|item| {
+                                    item.action == ClientContextMenuAction::Clipboard
+                                }) =>
+                        {
+                            return
+                        }
                         Some(ClientShellOverlay::ContextMenu(menu)) => menu.highlighted,
                         _ => return,
                     };

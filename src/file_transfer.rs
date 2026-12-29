@@ -2,6 +2,7 @@
 //! Only the sender opens the source. The desktop never interprets a remote path.
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod browser;
 pub(crate) mod receive;
 
 pub(crate) const PART_KIND: &str = "file.part.v1";

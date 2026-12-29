@@ -644,7 +644,12 @@ impl ClientShellState {
         }
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
-            let cursor = if let ClientShellOverlay::ContextMenu(menu) = overlay {
+            let cursor = if let ClientShellOverlay::Files = overlay {
+                let hits = self.render_files(&mut composed);
+                occlusion.cover(hits.area);
+                self.files.hits = hits;
+                None
+            } else if let ClientShellOverlay::ContextMenu(menu) = overlay {
                 let rendered =
                     render::render_context_menu(&mut composed, menu, &self.config.palette)?;
                 occlusion.cover(rendered.area);
