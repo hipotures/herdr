@@ -686,8 +686,12 @@ impl ClientShellState {
                 self.files.hits = hits;
                 None
             } else if let ClientShellOverlay::ReceivedFiles(menu) = overlay {
-                let (area, rows) = menu.draw(&mut composed, &self.config.palette);
-                self.hits.received_rows = rows;
+                let area = menu.draw(
+                    &mut composed,
+                    &self.config.palette,
+                    &mut self.hits,
+                    &self.received,
+                );
                 occlusion.cover(area);
                 None
             } else if let ClientShellOverlay::ContextMenu(menu) = overlay {

@@ -37,7 +37,16 @@ pub(crate) fn file_receive_root() -> io::Result<PathBuf> {
         }
     }
 
-    // Only fall back to a root-owned, sticky temporary directory. Never
+    temporary_root("files", uid)
+}
+
+pub(super) fn file_zip_root() -> io::Result<PathBuf> {
+    // SAFETY: geteuid has no preconditions.
+    temporary_root("zips", unsafe { libc::geteuid() })
+}
+
+fn temporary_root(kind: &str, uid: u32) -> io::Result<PathBuf> {
+    // Only use a root-owned, sticky temporary directory. Never
     // adopt a shared or symlinked per-user directory or chmod its target.
     let base = Path::new("/tmp");
     let meta = fs::symlink_metadata(base)?;
@@ -47,7 +56,7 @@ pub(crate) fn file_receive_root() -> io::Result<PathBuf> {
             "no safe temporary directory for Herdr files",
         ));
     }
-    ensure_root(base.join(format!("herdr-files-{uid}")), uid)
+    ensure_root(base.join(format!("herdr-{kind}-{uid}")), uid)
 }
 
 fn file_uri_list(path: &Path) -> Vec<u8> {
@@ -64,12 +73,42 @@ fn file_uri_list(path: &Path) -> Vec<u8> {
     bytes
 }
 
-pub(crate) fn write_clipboard_file(path: &Path) -> bool {
-    let payload = file_uri_list(path);
-    // One small pipe write even if a clipboard helper stalls at startup.
-    if !path.is_absolute() || payload.len() > libc::PIPE_BUF {
-        return false;
+fn selection(paths: &[PathBuf]) -> Option<Vec<u8>> {
+    if paths.is_empty() || paths.iter().any(|p| !p.is_absolute()) {
+        return None;
     }
+    Some(paths.iter().flat_map(|p| file_uri_list(p)).collect())
+}
+
+// A stalled utility must never leave the worker blocked writing to a pipe.
+// For larger selections give it an anonymous file as stdin instead.
+fn copy_large(command: &ClipboardCommand, payload: &[u8]) -> io::Result<bool> {
+    use std::{
+        io::{Seek, Write},
+        os::unix::fs::OpenOptionsExt,
+        process::{Command, Stdio},
+    };
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .mode(0o600)
+        .open(file_receive_root()?)?;
+    file.write_all(payload)?;
+    file.rewind()?;
+    let child = Command::new(command.program)
+        .args(command.args)
+        .stdin(file)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(super::wait_for_clipboard_startup(child))
+}
+
+pub(crate) fn write_clipboard_files(paths: &[PathBuf]) -> bool {
+    let Some(payload) = selection(paths) else {
+        return false;
+    };
     [
         (
             "WAYLAND_DISPLAY",
@@ -88,7 +127,12 @@ pub(crate) fn write_clipboard_file(path: &Path) -> bool {
     ]
     .iter()
     .any(|(display, command)| {
-        std::env::var_os(display).is_some() && run_clipboard_command(command, &payload)
+        std::env::var_os(display).is_some()
+            && if payload.len() <= libc::PIPE_BUF {
+                run_clipboard_command(command, &payload)
+            } else {
+                copy_large(command, &payload).unwrap_or(false)
+            }
     })
 }
 
@@ -103,6 +147,18 @@ mod tests {
             file_uri_list(Path::new("/tmp/ż 100%/#?+~.pdf")),
             b"file:///tmp/%C5%BC%20100%25/%23%3F%2B~.pdf\r\n"
         );
+    }
+
+    #[test]
+    fn file_selection_is_one_ordered_uri_list_or_nothing() {
+        let paths = [PathBuf::from("/a b.md"), PathBuf::from("/#2.pdf")];
+        assert_eq!(
+            selection(&paths).unwrap(),
+            b"file:///a%20b.md\r\nfile:///%232.pdf\r\n"
+        );
+        assert!(selection(&[]).is_none());
+        assert!(selection(&[paths[0].clone(), "relative".into()]).is_none());
+        assert!(selection(&vec![paths[0].clone(); 512]).unwrap().len() > libc::PIPE_BUF);
     }
 
     #[test]

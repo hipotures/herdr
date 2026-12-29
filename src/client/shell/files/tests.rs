@@ -668,7 +668,9 @@ fn received_queue_can_be_reached_from_clipboard_without_pasting_into_a_pane() {
     assert!(f.state.overlay.is_none());
     assert!(f.state.files.history.is_empty());
     assert_eq!(
-        f.state.take_received_copy(),
+        f.state
+            .take_received_copy()
+            .map(|r| r.paths.into_iter().next().unwrap()),
         Some("/cache/received.pdf".into())
     );
 }

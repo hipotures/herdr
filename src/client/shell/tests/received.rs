@@ -1,5 +1,5 @@
 use super::*;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn desktop() -> (ClientShellState, ClientEndpointId) {
     let mut config = ClientShellConfig::from_config(&Config::default());
@@ -64,7 +64,9 @@ fn single_file_replaces_the_dot_until_a_successful_retry() {
     let icon = shell.hits.received_machines[0].0;
     click(&mut shell, icon);
     assert_eq!(
-        shell.take_received_copy(),
+        shell
+            .take_received_copy()
+            .map(|r| r.paths.into_iter().next().unwrap()),
         Some("/cache/1/paper.pdf".into())
     );
     assert!(shell.take_received_copy().is_none());
@@ -75,7 +77,11 @@ fn single_file_replaces_the_dot_until_a_successful_retry() {
     assert!(shell.collapsed_endpoints.contains(&remote));
     click(&mut shell, button);
     assert!(shell.take_received_copy().is_some());
-    shell.finish_received_copy(true, Instant::now());
+    let now = Instant::now();
+    shell.finish_received_copy(true, now);
+    assert!(!shell.tick_received(now + Duration::from_secs(59)));
+    assert!(draw(&mut shell).contains("📋 1"));
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
     let after = draw(&mut shell);
     assert!(!after.contains('📋'));
     assert!(after.contains('●'));
@@ -125,10 +131,15 @@ fn header_uses_only_the_right_border_and_keeps_real_filenames_private() {
     click(&mut shell, second);
     assert!(shell.overlay.is_none());
     assert_eq!(
-        shell.take_received_copy(),
+        shell
+            .take_received_copy()
+            .map(|r| r.paths.into_iter().next().unwrap()),
         Some("/cache/2/01234567890123456789full.pdf".into())
     );
-    shell.finish_received_copy(true, Instant::now());
+    let now = Instant::now();
+    shell.finish_received_copy(true, now);
+    assert!(draw(&mut shell).contains("📋 3"));
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
     assert!(draw(&mut shell).contains("📋 2"));
     assert_eq!(shell.hits.received_machines.len(), 1);
 }
@@ -164,8 +175,15 @@ fn machine_icon_filters_while_header_keeps_the_whole_desktop_queue() {
     assert!(draw(&mut shell).contains("two.md"));
     let local_row = shell.hits.received_rows[1].0;
     click(&mut shell, local_row);
-    assert_eq!(shell.take_received_copy(), Some("/cache/2/two.md".into()));
-    shell.finish_received_copy(true, Instant::now());
+    assert_eq!(
+        shell
+            .take_received_copy()
+            .map(|r| r.paths.into_iter().next().unwrap()),
+        Some("/cache/2/two.md".into())
+    );
+    let now = Instant::now();
+    shell.finish_received_copy(true, now);
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
     shell.set_endpoint_status(&remote, ClientEndpointStatus::WaitingForKey);
     draw(&mut shell);
     assert!(shell.hits.received_machines.is_empty());
@@ -202,10 +220,14 @@ fn long_list_handles_scroll_unicode_resize_and_cancellation() {
     }
     shell.received_key(KeyCode::Enter, &mut outcome);
     assert_eq!(
-        shell.take_received_copy(),
+        shell
+            .take_received_copy()
+            .map(|r| r.paths.into_iter().next().unwrap()),
         Some("/cache/14/界界界界界界界界界界界14.md".into())
     );
-    shell.finish_received_copy(true, Instant::now());
+    let now = Instant::now();
+    shell.finish_received_copy(true, now);
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
     draw(&mut shell);
     click(&mut shell, button);
     draw(&mut shell);
@@ -232,4 +254,115 @@ fn right_click_can_forget_a_missing_file_without_copying() {
     assert!(shell.overlay.is_none());
     assert!(shell.take_received_copy().is_none());
     assert!(!draw(&mut shell).contains('📋'));
+}
+
+fn open_queue(shell: &mut ClientShellState) -> String {
+    draw(shell);
+    let rect = shell.hits.received_button;
+    click(shell, rect);
+    draw(shell)
+}
+
+#[test]
+fn batch_uses_the_open_selection_and_new_arrivals_never_inherit_its_deadline() {
+    for zip in [false, true] {
+        let (mut shell, remote) = desktop();
+        let now = Instant::now();
+        send(&mut shell, &remote, "/cache/1/a.md", true);
+        send(&mut shell, &remote, "/cache/2/b.md", false);
+        let menu = open_queue(&mut shell);
+        assert!(menu.contains("All (2)") && menu.contains("ZIP"), "{menu}");
+        send(&mut shell, &remote, "/cache/3/c.md", true);
+        assert!(!draw(&mut shell).contains("c.md"));
+        let rect = shell.hits.received_batch[usize::from(zip)];
+        click(&mut shell, rect);
+        assert!(shell.overlay.is_none());
+        let request = shell.take_received_copy().unwrap();
+        assert_eq!(request.zip, zip);
+        assert_eq!(
+            request.paths,
+            [
+                std::path::Path::new("/cache/1/a.md"),
+                std::path::Path::new("/cache/2/b.md")
+            ]
+        );
+        send(&mut shell, &remote, "/cache/4/d.md", true);
+        shell.finish_received_copy(true, now);
+        let text = open_queue(&mut shell);
+        assert!(
+            text.contains("All (4)") && text.matches('✓').count() >= 2,
+            "{text}"
+        );
+        assert!(!shell.tick_received(now + Duration::from_secs(59)));
+        assert!(shell.tick_received(now + Duration::from_secs(60)));
+        let text = draw(&mut shell);
+        assert!(text.contains("All (2)") && !text.contains("a.md") && text.contains("d.md"));
+        assert!(!shell.tick_received(now + Duration::from_secs(999)));
+        let rect = shell.hits.received_batch[1];
+        click(&mut shell, rect);
+        let remaining = shell.take_received_copy().unwrap();
+        assert!(remaining.zip);
+        assert!(remaining.paths[0].ends_with("c.md") && remaining.paths[1].ends_with("d.md"));
+    }
+}
+
+#[test]
+fn browsing_and_failed_copy_do_not_arm_timers_and_retry_extends_only_one_file() {
+    let (mut shell, remote) = desktop();
+    let now = Instant::now();
+    for path in ["/cache/1/first.md", "/cache/2/second.md"] {
+        send(&mut shell, &remote, path, true);
+    }
+    open_queue(&mut shell);
+    let mut outcome = ClientShellInput::default();
+    shell.received_key(KeyCode::Down, &mut outcome);
+    shell.received_key(KeyCode::Esc, &mut outcome);
+    assert!(!shell.tick_received(now + Duration::from_secs(90)));
+    open_queue(&mut shell);
+    shell.received_key(KeyCode::Char('z'), &mut outcome);
+    assert!(shell.take_received_copy().unwrap().zip);
+    shell.finish_received_copy(false, now);
+    assert!(!shell.tick_received(now + Duration::from_secs(90)));
+    open_queue(&mut shell);
+    shell.received_key(KeyCode::Char('a'), &mut outcome);
+    assert_eq!(shell.take_received_copy().unwrap().paths.len(), 2);
+    shell.finish_received_copy(true, now);
+    open_queue(&mut shell);
+    let first = shell.hits.received_rows[0].0;
+    click(&mut shell, first);
+    assert_eq!(shell.take_received_copy().unwrap().paths.len(), 1);
+    shell.finish_received_copy(true, now + Duration::from_secs(40));
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
+    assert!(draw(&mut shell).contains("📋 1"));
+    assert!(!shell.tick_received(now + Duration::from_secs(99)));
+    assert!(shell.tick_received(now + Duration::from_secs(100)));
+    assert!(!draw(&mut shell).contains('📋'));
+}
+
+#[test]
+fn batch_from_machine_excludes_other_sources() {
+    let (mut shell, remote) = desktop();
+    send(&mut shell, &remote, "/cache/1/a.md", true);
+    send(
+        &mut shell,
+        &ClientEndpointId::Local,
+        "/cache/2/local.md",
+        true,
+    );
+    send(&mut shell, &remote, "/cache/3/b.md", true);
+    draw(&mut shell);
+    let icon = shell
+        .hits
+        .received_machines
+        .iter()
+        .find(|(_, id)| id == &remote)
+        .unwrap()
+        .0;
+    click(&mut shell, icon);
+    assert!(draw(&mut shell).contains("All (2)"));
+    let zip = shell.hits.received_batch[1];
+    click(&mut shell, zip);
+    let selection = shell.take_received_copy().unwrap();
+    assert!(selection.zip && selection.paths.len() == 2);
+    assert!(selection.paths.iter().all(|p| !p.ends_with("local.md")));
 }

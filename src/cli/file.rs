@@ -63,7 +63,7 @@ pub(super) fn run_file_command(args: &[String]) -> io::Result<i32> {
         let outcome = if copied {
             "copied to desktop clipboard"
         } else {
-            "saved on desktop, clipboard unavailable"
+            "saved on desktop, clipboard unchanged"
         };
         println!("Sent {name} ({size} bytes), {outcome}.");
     }

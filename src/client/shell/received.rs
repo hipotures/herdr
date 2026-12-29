@@ -3,6 +3,7 @@
 //! focused pane. No clipboard operation here ever sends a path to a PTY.
 use super::render::{display_width, panel, put_text};
 use super::*;
+use crate::client::received_files::{CopyRequest, RETRY_WINDOW};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -16,7 +17,9 @@ const NAME_WIDTH: u16 = 20;
 pub(super) struct Received {
     entries: VecDeque<(ClientEndpointId, PathBuf)>,
     sources: HashSet<ClientEndpointId>,
-    copying: Option<PathBuf>,
+    expires: HashMap<PathBuf, Instant>,
+    next_expiry: Option<Instant>,
+    copying: Option<CopyRequest>,
     requested: bool,
 }
 
@@ -36,6 +39,12 @@ impl Received {
 
     fn remove(&mut self, path: &Path) {
         self.entries.retain(|(_, file)| file != path);
+        self.expires.remove(path);
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.next_expiry = self.expires.values().copied().min();
         self.sources.clear();
         self.sources
             .extend(self.entries.iter().map(|(id, _)| id.clone()));
@@ -125,22 +134,54 @@ impl ClientShellState {
         };
         let queue = &mut self.received;
         if queue.entries.len() >= crate::file_transfer::receive::MAX_FILES {
-            queue.entries.pop_front();
-            queue.sources = queue.entries.iter().map(|(id, _)| id.clone()).collect();
+            if let Some((_, old)) = queue.entries.pop_front() {
+                queue.expires.remove(&old);
+                queue.refresh();
+            }
         }
         queue.sources.insert(source.clone());
         queue.entries.push_back((source, path));
         self.show_clipboard_feedback(now, message);
     }
 
-    fn request_copy(&mut self, path: PathBuf) {
+    /// Only explicit, successful restores start a timer. Keep the selection
+    /// available while an archive is being written, even at the deadline.
+    pub(crate) fn tick_received(&mut self, now: Instant) -> bool {
+        let queue = &mut self.received;
+        if queue.copying.is_some() || queue.next_expiry.is_none_or(|t| t > now) {
+            return false;
+        }
+        let expired = |path: &PathBuf| queue.expires.get(path).is_some_and(|t| *t <= now);
+        queue.entries.retain(|(_, path)| !expired(path));
+        if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
+            let selected = menu.paths[menu.selected].clone();
+            menu.paths.retain(|path| !expired(path));
+            if menu.paths.is_empty() {
+                self.overlay = None;
+            } else {
+                menu.selected = menu
+                    .paths
+                    .iter()
+                    .position(|p| p == &selected)
+                    .unwrap_or_else(|| menu.selected.min(menu.paths.len() - 1));
+                menu.top = menu.top.min(menu.selected);
+            }
+            self.hits.received_rows.clear();
+            self.hits.received_batch = Default::default();
+        }
+        queue.expires.retain(|_, t| *t > now);
+        queue.refresh();
+        true
+    }
+
+    fn request_copy(&mut self, paths: Vec<PathBuf>, zip: bool) {
         if self.received.copying.is_none() {
-            self.received.copying = Some(path);
+            self.received.copying = Some(CopyRequest { paths, zip });
             self.received.requested = true;
         }
     }
 
-    pub(crate) fn take_received_copy(&mut self) -> Option<PathBuf> {
+    pub(crate) fn take_received_copy(&mut self) -> Option<CopyRequest> {
         if !std::mem::take(&mut self.received.requested) {
             return None;
         }
@@ -148,14 +189,29 @@ impl ClientShellState {
     }
 
     pub(crate) fn finish_received_copy(&mut self, copied: bool, now: Instant) {
-        let Some(path) = self.received.copying.take() else {
+        let Some(request) = self.received.copying.take() else {
             return;
         };
+        let queue = &mut self.received;
+        let message = match (request.zip, request.paths.as_slice()) {
+            (true, files) => format!("Copied ZIP · {} files", files.len()),
+            (_, [path]) => format!("Copied file · {}", name(path)),
+            (_, files) => format!("Copied {} files", files.len()),
+        };
+        for path in request.paths {
+            if copied {
+                queue.expires.insert(path, now + RETRY_WINDOW);
+            } else {
+                queue.expires.remove(&path);
+            }
+        }
+        queue.next_expiry = queue.expires.values().copied().min();
         if copied {
-            self.received.remove(&path);
-            self.show_clipboard_feedback(now, format!("Copied file · {}", name(&path)));
+            self.show_clipboard_feedback(now, format!("{message} · retry for 60s"));
         } else {
-            self.set_endpoint_error("Copy failed. Check the file or clipboard, then retry.");
+            self.set_endpoint_error(
+                "Copy failed. Check files, disk space and clipboard, then retry.",
+            );
         }
     }
 
@@ -168,7 +224,7 @@ impl ClientShellState {
         if self.received.copying.is_some() {
             return;
         }
-        let mut paths: Vec<_> = self
+        let paths: Vec<_> = self
             .received
             .entries
             .iter()
@@ -176,9 +232,10 @@ impl ClientShellState {
             .map(|(_, path)| path.clone())
             .collect();
         if paths.len() == 1 && !force_menu {
-            self.request_copy(paths.remove(0));
+            self.request_copy(paths, false);
         } else if !paths.is_empty() {
             self.hits.received_rows.clear();
+            self.hits.received_batch = Default::default();
             self.overlay = Some(ClientShellOverlay::ReceivedFiles(Picker {
                 anchor,
                 paths,
@@ -199,11 +256,16 @@ impl ClientShellState {
             KeyCode::Down => menu.selected = (menu.selected + 1).min(last),
             KeyCode::Home => menu.selected = 0,
             KeyCode::End => menu.selected = last,
+            KeyCode::Char(c @ ('a' | 'A' | 'z' | 'Z')) if menu.paths.len() > 1 => {
+                let paths = std::mem::take(&mut menu.paths);
+                self.overlay = None;
+                self.request_copy(paths, matches!(c, 'z' | 'Z'));
+            }
             KeyCode::Enter | KeyCode::Delete => {
                 let path = menu.paths.remove(menu.selected);
                 self.overlay = None;
                 if key == KeyCode::Enter {
-                    self.request_copy(path);
+                    self.request_copy(vec![path], false);
                 } else {
                     self.received.remove(&path);
                 }
@@ -228,6 +290,20 @@ impl ClientShellState {
         if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
             match mouse.kind {
                 MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Moved => {
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        if let Some(i) = self
+                            .hits
+                            .received_batch
+                            .iter()
+                            .position(|r| contains(*r, point))
+                        {
+                            self.received_key(
+                                KeyCode::Char(if i == 0 { 'a' } else { 'z' }),
+                                outcome,
+                            );
+                            return true;
+                        }
+                    }
                     let row = self
                         .hits
                         .received_rows
@@ -315,10 +391,18 @@ fn short_name(name: &str) -> String {
 }
 
 impl Picker {
-    pub(super) fn draw(&self, b: &mut Buffer, palette: &Palette) -> (Rect, Vec<(Rect, usize)>) {
+    pub(super) fn draw(
+        &self,
+        b: &mut Buffer,
+        palette: &Palette,
+        hits: &mut ShellHitMap,
+        queue: &Received,
+    ) -> Rect {
         let screen = b.area;
         let width = (NAME_WIDTH + 6).min(screen.width);
-        let height = (self.paths.len().min(MENU_ROWS) as u16 + 2).min(screen.height);
+        let batch = self.paths.len() > 1 && width >= 18 && screen.height >= 6;
+        let height =
+            (self.paths.len().min(MENU_ROWS) as u16 + if batch { 4 } else { 2 }).min(screen.height);
         let x = self
             .anchor
             .right()
@@ -333,9 +417,10 @@ impl Picker {
                 .min(screen.bottom().saturating_sub(height))
         };
         let area = Rect::new(x, y, width, height);
-        let mut rows = Vec::new();
-        let Some(inner) = panel(b, area, palette.accent, palette.panel_bg) else {
-            return (area, rows);
+        hits.received_rows.clear();
+        hits.received_batch = Default::default();
+        let Some(mut inner) = panel(b, area, palette.accent, palette.panel_bg) else {
+            return area;
         };
         let title = format!(" {ICON} {}/{} ", self.selected + 1, self.paths.len());
         let base = Style::default().bg(palette.panel_bg).fg(palette.text);
@@ -347,6 +432,32 @@ impl Picker {
             &title,
             base.fg(palette.yellow),
         );
+        if batch && inner.height >= 3 {
+            let split = inner.width - 6;
+            let all = Rect::new(inner.x, inner.y, split, 1);
+            let zip = Rect::new(all.right() + 1, inner.y, 5, 1);
+            hits.received_batch = [all, zip];
+            let action = base.fg(palette.accent).add_modifier(Modifier::BOLD);
+            put_text(
+                b,
+                all.x,
+                all.y,
+                all.width,
+                &format!(" All ({})", self.paths.len()),
+                action,
+            );
+            put_text(b, zip.x, zip.y, zip.width, " ZIP ", action);
+            put_text(
+                b,
+                inner.x,
+                inner.y + 1,
+                inner.width,
+                &"─".repeat(inner.width.into()),
+                base.fg(palette.overlay1),
+            );
+            inner.y += 2;
+            inner.height -= 2;
+        }
         let top = self
             .top
             .min(self.paths.len().saturating_sub(inner.height.into()))
@@ -376,8 +487,11 @@ impl Picker {
                 &short_name(name(path)),
                 style,
             );
-            rows.push((rect, index));
+            if rect.width >= NAME_WIDTH + 4 && queue.expires.contains_key(path) {
+                put_text(b, rect.x, rect.y, 1, "✓", style);
+            }
+            hits.received_rows.push((rect, index));
         }
-        (area, rows)
+        area
     }
 }

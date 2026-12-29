@@ -42,12 +42,8 @@ impl Drop for Incoming {
 }
 
 impl Receiver {
-    pub(crate) fn accept(&mut self, part: &FilePart) -> Result<Option<(PathBuf, bool)>, String> {
-        let Some(path) = self.receive(part, crate::platform::file_receive_root)? else {
-            return Ok(None);
-        };
-        let copied = crate::platform::write_clipboard_file(&path);
-        Ok(Some((path, copied)))
+    pub(crate) fn accept(&mut self, part: &FilePart) -> Result<Option<PathBuf>, String> {
+        self.receive(part, crate::platform::file_receive_root)
     }
 
     /// Explicit copy into a chosen directory, or private staging for a pane.

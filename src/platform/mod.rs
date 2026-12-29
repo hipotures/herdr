@@ -473,7 +473,15 @@ pub(crate) fn file_receive_root() -> std::io::Result<std::path::PathBuf> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn write_clipboard_file(_path: &std::path::Path) -> bool {
+pub(crate) fn copy_file_zip(
+    _paths: &[std::path::PathBuf],
+    _publish: impl FnOnce(&std::path::PathBuf) -> bool,
+) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn write_clipboard_files(_paths: &[std::path::PathBuf]) -> bool {
     false
 }
 

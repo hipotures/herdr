@@ -1,7 +1,44 @@
 //! Desktop downloads are opt-in. Stream ownership follows one active transport
 //! generation. Disk I/O, digest verification and clipboard tools stay off the UI.
 
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub(crate) const RETRY_WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CopyRequest {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) zip: bool,
+}
+
+// The receive worker can outlive a change of endpoint. Serialize only the
+// local clipboard writes, and let an explicit restore win over incoming files.
+#[derive(Default)]
+struct Clipboard {
+    hold_until: Mutex<Option<Instant>>,
+}
+
+impl Clipboard {
+    fn automatic(&self, now: Instant, write: impl FnOnce() -> bool) -> bool {
+        let Ok(until) = self.hold_until.try_lock() else {
+            return false;
+        };
+        until.is_none_or(|t| t <= now) && write()
+    }
+
+    fn explicit(&self, write: impl FnOnce() -> bool) -> bool {
+        let mut until = self.hold_until.lock().unwrap_or_else(|e| e.into_inner());
+        if !write() {
+            return false;
+        }
+        *until = Some(Instant::now() + RETRY_WINDOW);
+        true
+    }
+}
 
 use super::endpoint::{ClientEndpointId, EndpointRegistry};
 use super::ClientLoopEvent;
@@ -34,6 +71,7 @@ impl Source {
 
 #[derive(Default)]
 pub(super) struct Inbox {
+    clipboard: Arc<Clipboard>,
     worker: Option<(Source, mpsc::SyncSender<String>)>,
 }
 
@@ -67,9 +105,10 @@ impl Inbox {
             // cannot grow the queue or block keyboard input.
             let (tx, rx) = mpsc::sync_channel(1);
             let owner = source.clone();
+            let clipboard = self.clipboard.clone();
             let events = events.clone();
             if let Err(err) = crate::thread_spawn::spawn_named("file-receiver", move || {
-                receive_files(owner, rx, events);
+                receive_files(owner, rx, events, &clipboard);
             }) {
                 tracing::warn!(%err, "could not start desktop file receiver");
                 return;
@@ -88,6 +127,7 @@ fn receive_files(
     source: Source,
     rx: mpsc::Receiver<String>,
     events: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    clipboard: &Clipboard,
 ) {
     // When idle there is no timer. A lost sender cannot leave a partial
     // file behind indefinitely while the endpoint stays connected.
@@ -108,10 +148,14 @@ fn receive_files(
                 ack: FileAck {
                     transfer_id: part.transfer_id,
                     index: part.index,
-                    clipboard: saved.as_ref().is_some_and(|(_, copied)| *copied),
+                    clipboard: saved.as_ref().is_some_and(|path| {
+                        clipboard.automatic(Instant::now(), || {
+                            crate::platform::write_clipboard_files(std::slice::from_ref(path))
+                        })
+                    }),
                     error,
                 },
-                saved: saved.map(|(path, _)| path),
+                saved,
             };
             if events
                 .blocking_send(ClientLoopEvent::FileReceipt(receipt))
@@ -172,26 +216,64 @@ pub(super) fn present_file_update(state: &mut super::ClientState) {
 
 /// Only the local, verified copy is eligible. A clipboard utility can block,
 /// so keep it off the input loop even on a second copy.
-pub(super) fn restore(
-    path: PathBuf,
-    events: tokio::sync::mpsc::Sender<ClientLoopEvent>,
-) -> Option<ClientLoopEvent> {
-    crate::thread_spawn::spawn_named("file-clipboard", move || {
-        let copied = path.symlink_metadata().is_ok_and(|meta| meta.is_file())
-            && crate::platform::write_clipboard_file(&path);
-        let _ = events.blocking_send(ClientLoopEvent::FileRestored(copied));
-    })
-    .err()
-    .map(|err| {
-        tracing::warn!(%err, "could not start desktop clipboard worker");
-        ClientLoopEvent::FileRestored(false)
-    })
+impl Inbox {
+    pub(super) fn restore(
+        &self,
+        request: CopyRequest,
+        events: tokio::sync::mpsc::Sender<ClientLoopEvent>,
+    ) -> Option<ClientLoopEvent> {
+        let clipboard = self.clipboard.clone();
+        crate::thread_spawn::spawn_named("file-clipboard", move || {
+            let copied = if request.zip {
+                crate::platform::copy_file_zip(&request.paths, |zip| {
+                    clipboard.explicit(|| {
+                        crate::platform::write_clipboard_files(std::slice::from_ref(zip))
+                    })
+                })
+                .unwrap_or_else(|err| {
+                    tracing::warn!(%err, "could not prepare clipboard archive");
+                    false
+                })
+            } else {
+                request
+                    .paths
+                    .iter()
+                    .all(|p| p.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+                    && clipboard.explicit(|| crate::platform::write_clipboard_files(&request.paths))
+            };
+            let _ = events.blocking_send(ClientLoopEvent::FileRestored(copied));
+        })
+        .err()
+        .map(|err| {
+            tracing::warn!(%err, "could not start desktop clipboard worker");
+            ClientLoopEvent::FileRestored(false)
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::endpoint::{EndpointNegotiation, EndpointTransport, ProfileId};
+
+    #[test]
+    fn protected_clipboard_defers_arrivals_and_allows_explicit_retries() {
+        let c = Clipboard::default();
+        let now = Instant::now();
+        assert!(!c.explicit(|| false));
+        assert!(c.automatic(now, || true));
+        assert!(c.explicit(|| {
+            assert!(!c.automatic(now, || panic!("write in progress")));
+            true
+        }));
+        let until = c.hold_until.lock().unwrap().unwrap();
+        assert!(until >= now + RETRY_WINDOW);
+        assert!(!c.automatic(until - Duration::from_secs(1), || panic!(
+            "clipboard protected"
+        )));
+        assert!(c.automatic(until, || true));
+        assert!(c.explicit(|| true));
+    }
 
     struct Transport(mpsc::Sender<ClientMessage>);
 
@@ -281,7 +363,12 @@ mod tests {
         };
         tx.send(serde_json::to_string(&part).unwrap()).unwrap();
         drop(tx);
-        receive_files(receipt(ClientEndpointId::Local).source, rx, events);
+        receive_files(
+            receipt(ClientEndpointId::Local).source,
+            rx,
+            events,
+            &Clipboard::default(),
+        );
         let ClientLoopEvent::FileReceipt(reply) = replies.try_recv().unwrap() else {
             panic!("missing file error");
         };

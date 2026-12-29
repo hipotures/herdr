@@ -886,8 +886,8 @@ async fn run_client_loop(
             });
         let timer_deadline = client_timer.deadline(std::time::Instant::now(), timer_delay);
         let immediate_event = scheduled_activation.take().or_else(|| {
-            let path = state.shell.as_mut()?.take_received_copy()?;
-            received_files::restore(path, event_tx.clone())
+            let request = state.shell.as_mut()?.take_received_copy()?;
+            file_inbox.restore(request, event_tx.clone())
         });
         #[cfg(windows)]
         let event = if let Some(event) = immediate_event {
@@ -2665,6 +2665,7 @@ async fn run_client_loop(
                         let (effects, notification_repaint) = shell.tick_notifications(now);
                         outcome.repaint |= notification_repaint
                             | shell.tick_files(now)
+                            | shell.tick_received(now)
                             | shell.tick_copy_feedback(now)
                             | shell.tick_workspace_highlight(now)
                             | shell.tick_machine_connection(now)

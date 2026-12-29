@@ -57,14 +57,23 @@ If you miss the notification or overwrite the clipboard, click **📋** in the
 upper-right border of the focused pane (or on the tab bar if there is no
 room). The count includes all machines. Click **📋** in place of a machine’s
 green dot to choose only files from that machine, even while its row is
-collapsed. One pending file copies immediately. With several, click a name,
-then use **Ctrl+V**. The first 20 display columns identify long names, followed
-by two dots. The full file is copied from the desktop cache. The entry leaves
-the queue only after successful copying or explicit dismissal. Right-click
-the icon to open the list for a single file, then use Delete to forget it.
-This queue lasts until the desktop client exits. You can also reach it with
-prefix, F3, then r. The numbered items in **Clipboard ▶** still paste paths
-into terminals.
+collapsed. One file copies immediately. For multiple files, click a name,
+**All** (A) for a single multi-file selection, or **ZIP** (Z) for one archive.
+The two batch actions use the list as it was opened. Reopen to include later
+arrivals. Press **Ctrl+V** in the destination. Some applications, including
+Firefox on Linux, may paste only the first file. You can retry individually.
+
+A successful manual copy marks each chosen file ✓ for 60 seconds. Copying
+again resets just those timers. During that minute, incoming files wait in
+the queue and leave the clipboard alone. Browsing never starts a timer.
+The timer removes entries from the list only. Right-click the icon and use
+Delete to forget a file immediately. The queue lasts until the desktop client
+exits. You can also reach it with prefix, F3, then r. The numbered items in
+**Clipboard ▶** still paste paths into terminals.
+
+ZIP runs on the desktop in the background. The private directory
+`/tmp/herdr-zips-<euid>/` holds at most 512 archives or 1 GiB. Creating a ZIP
+cleans up archives at least 24 hours old. Save permanent copies elsewhere.
 
 See the [CLI reference](docs/next/website/src/content/docs/cli-reference.mdx#send-files-to-the-desktop)
 for cache locations and limits.
