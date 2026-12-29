@@ -188,11 +188,10 @@ impl BlitEncoder {
 
     pub(crate) fn patch_rows_with_drawn_cursor(
         &self,
-        rows: &[PaneSurfacePatchRow],
+        mut rows: Vec<PaneSurfacePatchRow>,
         cursor: Option<&CursorState>,
     ) -> Option<Vec<PaneSurfacePatchRow>> {
         let frame = self.last_frame.as_ref()?;
-        let mut rows = rows.to_vec();
         let previous = frame
             .cursor
             .as_ref()
@@ -2032,11 +2031,13 @@ mod tests {
             visible: true,
             shape: 0,
         });
-        let drawn_rows = encoder
-            .patch_rows_with_drawn_cursor(&rows, cursor.as_ref())
-            .expect("drawn cursor patch rows");
         let mut expected = previous;
         expected.cells[0..3].clone_from_slice(&rows[0].cells);
+        let cells = rows[0].cells.as_ptr();
+        let drawn_rows = encoder
+            .patch_rows_with_drawn_cursor(rows, cursor.as_ref())
+            .expect("drawn cursor patch rows");
+        assert_eq!(drawn_rows[0].cells.as_ptr(), cells);
         expected.cursor = cursor.clone();
         let expected = frame_with_drawn_cursor(expected);
 

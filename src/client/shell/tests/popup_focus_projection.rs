@@ -1054,6 +1054,31 @@ fn pending_scroll_target_does_not_relabel_an_older_surface() {
 }
 
 #[test]
+fn blit_pane_surface_reuses_symbol_storage_and_remaps_hyperlinks() {
+    let mut target = surface().frame;
+    target.hyperlinks.push("https://existing.test".into());
+    target.cells[7].hyperlink = Some(0);
+    let symbol = target.cells[5].symbol.as_ptr();
+    let mut source = surface().frame;
+    source.hyperlinks.push("https://pane.test".into());
+    source.cells[0].hyperlink = Some(0);
+    source.cells[1].hyperlink = Some(1); // Outside the source link table.
+
+    blit_pane_surface(&mut target, &source, Rect::new(1, 1, 3, 1));
+
+    assert_eq!(frame_rows(&target), ["LIVE", "PLIV"]);
+    assert_eq!(target.cells[5].symbol.as_ptr(), symbol);
+    assert_eq!(
+        target.hyperlinks,
+        ["https://existing.test", "https://pane.test"]
+    );
+    assert_eq!(target.cells[5].hyperlink, Some(1));
+    assert_eq!(target.cells[6].hyperlink, None);
+    assert_eq!(target.cells[7].hyperlink, None);
+    assert_eq!(target.cursor, None);
+}
+
+#[test]
 fn retained_surface_patch_updates_only_pane_cells_without_recomposing_chrome() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));
@@ -1063,6 +1088,12 @@ fn retained_surface_patch_updates_only_pane_cells_without_recomposing_chrome() {
     state.set_pane_surface(pane_surface);
     let composed = state.compose(100, 30).expect("initial composed frame");
     let layout = state.layout(100, 30);
+    let cursor = crate::protocol::CursorState {
+        x: 2,
+        y: 0,
+        visible: true,
+        shape: 5,
+    };
     let patch = crate::protocol::PaneSurfacePatch {
         boot_id: "boot-1".into(),
         projection_revision: 1,
@@ -1084,22 +1115,37 @@ fn retained_surface_patch_updates_only_pane_cells_without_recomposing_chrome() {
             ],
         }],
         panes: vec![updated_pane],
-        cursor: None,
+        cursor: Some(cursor.clone()),
     };
+    let rows = patch.rows.as_ptr();
+    let cells = patch.rows[0].cells.as_ptr();
 
     let ClientPaneSurfacePatchOutcome::Applied(Some(patch)) = state.apply_pane_surface_patch(patch)
     else {
         panic!("expected fast retained patch");
     };
+    assert_eq!(patch.rows.as_ptr(), rows);
+    assert_eq!(patch.rows[0].cells.as_ptr(), cells);
+    let retained = state.pane_surface.as_ref().unwrap();
+    assert_eq!(frame_rows(&retained.frame), ["NNNN", "PANE"]);
+    assert_eq!(retained.frame.cursor.as_ref(), Some(&cursor));
+    assert_eq!(retained.surface_revision, 2);
     let patched = apply_composed_surface_patch(&composed, patch).expect("apply composed patch");
     let pane_index = usize::from(layout.pane_surface.y) * usize::from(patched.width)
         + usize::from(layout.pane_surface.x);
     assert_eq!(patched.cells[pane_index].symbol, "N");
     assert_eq!(
+        patched.cursor,
+        Some(crate::protocol::CursorState {
+            x: layout.pane_surface.x + cursor.x,
+            y: layout.pane_surface.y + cursor.y,
+            ..cursor
+        })
+    );
+    assert_eq!(
         patched.cells[0], composed.cells[0],
         "sidebar chrome changed"
     );
-    assert_eq!(state.pane_surface.as_ref().unwrap().surface_revision, 2);
 
     let mut forced_full = surface();
     forced_full.surface_revision = 3;

@@ -168,35 +168,17 @@ impl ClientShellState {
             }
         }
 
-        let fast_path_blocker = fast_path_blocker(self, &patch);
-        if let Some(reason) = fast_path_blocker {
+        let composed_patch = if let Some(reason) = fast_path_blocker(self, &patch) {
             crate::render_prof::event(reason);
-        }
-        let fast_path_area = fast_path_blocker.is_none().then(|| {
-            let (cols, rows) = self.last_composed_size.unwrap_or_default();
-            self.layout(cols, rows).pane_surface
-        });
-        let composed_patch = fast_path_area.map(|area| ClientComposedSurfacePatch {
-            rows: patch
-                .rows
-                .iter()
-                .map(|row| crate::protocol::PaneSurfacePatchRow {
-                    x: area.x.saturating_add(row.x),
-                    y: area.y.saturating_add(row.y),
-                    cells: row.cells.clone(),
-                })
-                .collect(),
-            cursor: patch
-                .cursor
-                .clone()
-                .map(|cursor| crate::protocol::CursorState {
-                    x: area.x.saturating_add(cursor.x),
-                    y: area.y.saturating_add(cursor.y),
-                    visible: cursor.visible,
-                    shape: cursor.shape,
-                }),
-        });
-        if let Some(area) = fast_path_area {
+            let mut next = current.clone();
+            if !apply_patch_to_surface(&mut next, &patch) {
+                return ClientPaneSurfacePatchOutcome::Rejected;
+            }
+            self.set_pane_surface(next);
+            None
+        } else {
+            let (width, height) = self.last_composed_size.unwrap_or_default();
+            let area = self.layout(width, height).pane_surface;
             let applied = self
                 .pane_surface
                 .as_mut()
@@ -245,13 +227,20 @@ impl ClientShellState {
             }
             self.invalidate_link_hover();
             self.reconcile_input_source();
-        } else {
-            let mut next = current.clone();
-            if !apply_patch_to_surface(&mut next, &patch) {
-                return ClientPaneSurfacePatchOutcome::Rejected;
+
+            // Only translate the received rows after applying them in surface coordinates.
+            let mut rows = patch.rows;
+            for row in &mut rows {
+                row.x = area.x.saturating_add(row.x);
+                row.y = area.y.saturating_add(row.y);
             }
-            self.set_pane_surface(next);
-        }
+            let mut cursor = patch.cursor;
+            if let Some(cursor) = &mut cursor {
+                cursor.x = area.x.saturating_add(cursor.x);
+                cursor.y = area.y.saturating_add(cursor.y);
+            }
+            Some(ClientComposedSurfacePatch { rows, cursor })
+        };
         ClientPaneSurfacePatchOutcome::Applied(composed_patch)
     }
 }
