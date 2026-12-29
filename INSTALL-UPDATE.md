@@ -25,7 +25,11 @@ Switching branches does not update a running server.
 Update the Linux desktop client and both participating Herdr servers. Right-click
 a pane and choose **Files…** or press the Herdr prefix followed by F2. Use F6
 or click a panel header to select a connected machine. Tab switches panels.
-Shift+Enter or F2 adds a file reference to Herdr's own clipboard. Close with Esc.
+Shift+Enter or F2 adds a file reference to Herdr's own clipboard.
+Files stays inside the pane where you opened it. Click another pane, tab,
+machine or agent and return to resume browsing. Prefix followed by z toggles
+pane zoom. Esc closes Files. Opening Files in a different pane replaces the
+previous browser in this client.
 
 In the destination pane, use **Clipboard ▶** or prefix followed by F3 and
 pick one of the five recent items. Pasting transfers the file if needed, verifies

@@ -595,7 +595,7 @@ impl ClientShellState {
             return;
         }
 
-        if matches!(self.overlay, Some(ClientShellOverlay::Files)) {
+        if matches!(self.overlay, Some(ClientShellOverlay::Files)) || self.browsing_files() {
             self.files_key(key.code, key.modifiers, outcome);
             return;
         }

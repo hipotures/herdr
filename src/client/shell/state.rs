@@ -1262,6 +1262,7 @@ impl ClientShellState {
     }
 
     pub(super) fn reset_endpoint_projection(&mut self) {
+        self.reset_file_projection();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
         self.pending_pane_surface = None;
@@ -1402,6 +1403,7 @@ impl ClientShellState {
                 .is_none_or(|surface| surface.projection_revision != snapshot.revision)
         {
             self.hits = ShellHitMap::default();
+            self.files.hits = Default::default();
         }
         if boot_changed {
             // A reboot must not turn Enter on a stale preview into focus on a reused ID.
@@ -1611,6 +1613,7 @@ impl ClientShellState {
             }
         }
         self.snapshot = Some(snapshot);
+        self.reconcile_file_browser();
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {

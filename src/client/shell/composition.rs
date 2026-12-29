@@ -171,6 +171,7 @@ impl ClientShellState {
                     && self.navigation_target_valid(&pending.target)
             });
         if self.snapshot.is_none() || self.pane_surface.is_none() {
+            self.files.hits = Default::default();
             return Some(self.compose_unavailable(cols, rows).into());
         }
         let snapshot = self.snapshot.as_deref()?;
@@ -451,6 +452,25 @@ impl ClientShellState {
             }
         }
         restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
+        // The browser replaces only the terminal contents. Keep the existing
+        // pane frame, split handles and cursor in a different focused pane.
+        self.files.hits = Default::default();
+        if let Some(bounds) = self.browser_bounds(layout.pane_surface) {
+            // Reuse the chrome buffer. Replacing just these cells also removes
+            // any hyperlinks from the covered terminal, even for equal text.
+            self.files.hits = self.render_files(&mut buffer, bounds, false);
+            occlusion.cover(bounds);
+            for y in bounds.y..bounds.bottom() {
+                let start = usize::from(y) * usize::from(frame.width);
+                for x in bounds.x..bounds.right() {
+                    frame.cells[start + usize::from(x)] =
+                        crate::protocol::CellData::from_ratatui_cell(&buffer[(x, y)]);
+                }
+            }
+            if self.browsing_files() {
+                frame.cursor = None;
+            }
+        }
         self.hits.notification_toast = Rect::default();
         let has_config_diagnostic = self.config_diagnostic.is_some();
         let active_lifecycle = self
@@ -645,7 +665,7 @@ impl ClientShellState {
         if let Some(overlay) = self.overlay.as_ref() {
             let mut composed = frame.to_ratatui_buffer()?;
             let cursor = if let ClientShellOverlay::Files = overlay {
-                let hits = self.render_files(&mut composed);
+                let hits = self.render_files(&mut composed, layout.pane_surface, true);
                 occlusion.cover(hits.area);
                 self.files.hits = hits;
                 None

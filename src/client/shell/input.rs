@@ -120,6 +120,7 @@ impl ClientShellState {
             || key.kind != KeyEventKind::Press
             || self.mode != ClientShellMode::Terminal
             || self.overlay.is_some()
+            || self.browsing_files()
         {
             return None;
         }
@@ -193,6 +194,9 @@ impl ClientShellState {
     }
 
     fn prepare_committed_text(&mut self, text: &str, outcome: &mut ClientShellInput) -> bool {
+        if self.browsing_files() {
+            return true;
+        }
         if !(self.mode == ClientShellMode::Navigate && self.workspace_preview_action_blocked())
             && self.insert_copy_search_text(text)
         {
@@ -635,7 +639,9 @@ impl ClientShellState {
         if self.popup_pending {
             return None;
         }
-        if self.overlay.is_some() {
+        if self.overlay.is_some()
+            || (self.browsing_files() && !self.config.keybinds.matches_prefix(key))
+        {
             self.route_overlay_key(key, outcome);
             return None;
         }
@@ -1080,7 +1086,14 @@ impl ClientShellState {
     fn input_context(&self) -> ClientInputContext {
         ClientInputContext {
             mode: self.mode,
-            overlay: self.overlay.as_ref().map(ClientShellOverlay::kind),
+            overlay: self
+                .overlay
+                .as_ref()
+                .map(ClientShellOverlay::kind)
+                .or_else(|| {
+                    self.browsing_files()
+                        .then(|| ClientShellOverlay::Files.kind())
+                }),
             popup_terminal_id: self.popup_input_target().and_then(|target| match target {
                 ClientInputTarget::Popup(terminal_id) => Some(terminal_id),
                 ClientInputTarget::Pane(_) => None,
@@ -1124,7 +1137,11 @@ impl ClientShellState {
                 terminal_id,
             ));
         }
-        if self.popup_pending || self.overlay.is_some() || self.mode != ClientShellMode::Terminal {
+        if self.popup_pending
+            || self.overlay.is_some()
+            || self.browsing_files()
+            || self.mode != ClientShellMode::Terminal
+        {
             return None;
         }
         self.focused_pane_id()

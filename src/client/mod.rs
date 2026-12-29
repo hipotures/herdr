@@ -2352,10 +2352,18 @@ async fn run_client_loop(
                     }
                     ServerMessage::EndpointControl { kind, data } => {
                         if kind == crate::file_transfer::browser::KIND {
-                            if !state.presentation_frozen && pending_activation.is_none() {
+                            let foreground =
+                                !state.presentation_frozen && pending_activation.is_none();
+                            if foreground
+                                || state
+                                    .shell
+                                    .as_ref()
+                                    .is_some_and(|s| s.background_file_requests())
+                            {
                                 if let Some(shell) = state.shell.as_mut() {
-                                    let outcome =
+                                    let mut outcome =
                                         shell.receive_files_reply(&endpoint_id, generation, &data);
+                                    outcome.repaint &= foreground && shell.file_view_visible();
                                     let frame = outcome
                                         .repaint
                                         .then(|| {

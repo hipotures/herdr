@@ -681,7 +681,7 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
-        if matches!(self.overlay, Some(ClientShellOverlay::Files)) {
+        if self.files_owns_mouse(mouse) {
             self.files_mouse(mouse, outcome);
             return;
         }

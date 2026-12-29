@@ -108,8 +108,16 @@ struct Picker {
     cursor: usize,
 }
 
+/// Only resume the browser on the same live connection and pane.
+struct BrowserOwner {
+    machine: Machine,
+    boot: String,
+    pane: String,
+}
+
 #[derive(Default)]
 pub(super) struct Files {
+    owner: Option<BrowserOwner>,
     picker: Option<Picker>,
     panels: [Panel; 2],
     active: usize,
@@ -217,6 +225,85 @@ impl ClientShellState {
         })
     }
 
+    fn file_pane(&self) -> Option<&str> {
+        let owner = self.files.owner.as_ref()?;
+        (self.active_endpoint_id == owner.machine.id
+            && self.active_snapshot_generation == Some(owner.machine.generation)
+            && self.snapshot.as_ref()?.boot_id == owner.boot)
+            .then_some(owner.pane.as_str())
+    }
+
+    pub(super) fn browsing_files(&self) -> bool {
+        self.file_pane().is_some_and(|pane| {
+            self.mode == ClientShellMode::Terminal
+                && self.overlay.is_none()
+                && self.popup_terminal_id.is_none()
+                && !self.popup_pending
+                && self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.focused_pane_id.as_deref())
+                    == Some(pane)
+        })
+    }
+
+    pub(super) fn browser_bounds(&self, surface: Rect) -> Option<Rect> {
+        let pane = self.file_pane()?;
+        self.hits
+            .panes
+            .iter()
+            .find(|h| h.pane_id == pane)
+            .map(|hit| hit.inner_rect.intersection(surface))
+            .filter(|r| !r.is_empty())
+    }
+
+    pub(super) fn visible_file_area(&self) -> Option<Rect> {
+        (self.files.owner.is_some() && !self.files.hits.bounds.is_empty())
+            .then_some(self.files.hits.bounds)
+    }
+
+    /// Retire a closed pane before a later connection can reuse its ID.
+    pub(super) fn reconcile_file_browser(&mut self) {
+        let Some(owner) = self.files.owner.as_ref() else {
+            return;
+        };
+        if self.active_endpoint_id == owner.machine.id
+            && (self.file_pane().is_none()
+                || !self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.panes.iter().any(|p| p.pane_id == owner.pane)))
+        {
+            self.files.owner = None;
+            self.files.hits = Hits::default();
+        }
+        if !self.browsing_files() {
+            self.files.picker = None;
+        }
+    }
+
+    pub(super) fn reset_file_projection(&mut self) {
+        self.files.hits = Hits::default();
+        self.files.picker = None;
+        self.files.clipboard = None;
+        self.files.parent = None;
+        self.files.target = None;
+        if !self.files.copying() {
+            self.files.transfer = None;
+        }
+    }
+
+    fn focus_file_pane(&mut self, out: &mut ClientShellInput) {
+        if let Some(pane_id) = self.file_pane() {
+            self.push_endpoint_method(
+                crate::api::schema::Method::PaneFocus(crate::api::schema::PaneTarget {
+                    pane_id: pane_id.to_owned(),
+                }),
+                out,
+            );
+        }
+    }
+
     pub(super) fn open_files(
         &mut self,
         menu: ClientContextMenuOverlay,
@@ -235,13 +322,36 @@ impl ClientShellState {
             .and_then(|p| p.foreground_cwd.as_ref().or(p.cwd.as_ref()))
             .filter(|s| safe_path(s))
             .cloned();
+        if target.is_none() {
+            self.set_endpoint_error("Machine unavailable");
+            return;
+        }
+        if self.files.copying() {
+            self.set_endpoint_error("A file copy is still in progress");
+            return;
+        }
+        if !clipboard {
+            self.files.owner =
+                target
+                    .clone()
+                    .zip(self.snapshot.as_ref())
+                    .map(|(machine, snapshot)| BrowserOwner {
+                        machine,
+                        boot: snapshot.boot_id.clone(),
+                        pane: pane_id.clone(),
+                    });
+            if self.focused_pane_id().as_ref() != Some(pane_id) {
+                self.focus_file_pane(out);
+            }
+        }
+        self.files.hits = Hits::default();
         self.files.picker = None;
         self.files.message.clear();
         self.files.transfer = None;
         self.files.clipboard = clipboard.then_some(0);
-        self.files.parent = Some(menu);
+        self.files.parent = clipboard.then_some(menu);
         self.files.target = target.clone();
-        self.overlay = Some(ClientShellOverlay::Files);
+        self.overlay = clipboard.then_some(ClientShellOverlay::Files);
         if !clipboard {
             let other = if self.active_endpoint_id.is_local() {
                 self.endpoints
@@ -333,12 +443,14 @@ impl ClientShellState {
                 self.files.cancel(out);
                 return;
             }
-            self.overlay = if self.files.clipboard.is_some() {
+            self.files.hits = Hits::default();
+            self.overlay = if self.files.clipboard.take().is_some() {
                 self.files
                     .parent
                     .take()
                     .map(ClientShellOverlay::ContextMenu)
             } else {
+                self.files.owner = None;
                 None
             };
             return;
@@ -397,9 +509,36 @@ impl ClientShellState {
         }
     }
 
+    /// Keep a popup modal, but leave the sidebar and tab strip interactive.
+    /// A drag that began outside the browser keeps its original owner.
+    pub(super) fn files_owns_mouse(&self, mouse: MouseEvent) -> bool {
+        if matches!(self.overlay, Some(ClientShellOverlay::Files)) {
+            return true;
+        }
+        if self.files.owner.is_none()
+            || self.overlay.is_some()
+            || self.popup_terminal_id.is_some()
+            || self.popup_pending
+            || self.mode != ClientShellMode::Terminal
+            || self.chrome_drag.is_some()
+            || self.workspace_press.is_some()
+            || self.tab_press.is_some()
+            || self.pane_mouse_gesture.is_some()
+        {
+            return false;
+        }
+        contains(self.files.hits.bounds, (mouse.column, mouse.row))
+    }
+
     pub(super) fn files_mouse(&mut self, mouse: MouseEvent, out: &mut ClientShellInput) {
         let point = (mouse.column, mouse.row);
         let left = mouse.kind == MouseEventKind::Down(MouseButton::Left);
+        if self.files.clipboard.is_none() && !self.browsing_files() {
+            if left {
+                self.focus_file_pane(out);
+            }
+            return;
+        }
         let scroll = match mouse.kind {
             MouseEventKind::ScrollUp => Some(KeyCode::Up),
             MouseEventKind::ScrollDown => Some(KeyCode::Down),
@@ -441,6 +580,8 @@ impl ClientShellState {
             if self.files.transfer.is_some() {
                 self.files.cancel(out);
             } else {
+                self.files.clipboard = None;
+                self.files.hits = Hits::default();
                 self.overlay = None;
             }
             out.repaint = true;

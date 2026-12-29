@@ -239,6 +239,14 @@ impl ClientShellState {
                 cursor.x = area.x.saturating_add(cursor.x);
                 cursor.y = area.y.saturating_add(cursor.y);
             }
+            if let Some(bounds) = self.visible_file_area() {
+                // Rows belong to a single pane. Keep the underlying terminal
+                // current, but present only changes outside the file browser.
+                rows.retain(|row| !contains(bounds, (row.x, row.y)));
+                if self.browsing_files() {
+                    cursor = None;
+                }
+            }
             Some(ClientComposedSurfacePatch { rows, cursor })
         };
         ClientPaneSurfacePatchOutcome::Applied(composed_patch)

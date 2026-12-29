@@ -177,7 +177,8 @@ fn clipboard_relays_binary_chunks_to_selected_machine_only_on_paste() {
     assert!(f.state.activate_endpoint_projection(&f.remote));
     f.menu(ClientContextMenuAction::Clipboard);
     let mut b = Buffer::empty(Rect::new(0, 0, 95, 24));
-    let hits = f.state.render_files(&mut b);
+    let bounds = b.area;
+    let hits = f.state.render_files(&mut b, bounds, true);
     let r = hits.rows[0];
     f.state.files.hits = hits;
     let mut out = ClientShellInput::default();
@@ -256,8 +257,11 @@ fn empty_dirs_paging_hidden_and_small_viewports() {
     assert_eq!(f.state.files.panels[0].last(), 0);
     for w in [1, 22, 24, 52, 81, 102] {
         for h in [1, 6, 7, 10, 35] {
-            f.state
-                .render_files(&mut Buffer::empty(Rect::new(0, 0, w, h)));
+            f.state.render_files(
+                &mut Buffer::empty(Rect::new(0, 0, w, h)),
+                Rect::new(0, 0, w, h),
+                false,
+            );
         }
     }
     let hidden = f.key(KeyCode::F(4)).actions.pop().unwrap();
@@ -282,7 +286,8 @@ fn machine_picker_uses_the_clicked_panel_and_rejects_replaced_connections() {
     let mut f = Fixture::new();
     f.open();
     let mut b = Buffer::empty(Rect::new(0, 0, 100, 20));
-    f.state.files.hits = f.state.render_files(&mut b);
+    let bounds = b.area;
+    f.state.files.hits = f.state.render_files(&mut b, bounds, false);
     let r = f.state.files.hits.headers[1];
     let mut out = ClientShellInput::default();
     f.state.handle_mouse(
@@ -344,4 +349,194 @@ fn modified_part_never_appears_in_destination() {
     assert!(out.requests.is_empty());
     assert!(f.state.files.message.contains("SHA-256"));
     assert_eq!(fs::read_dir(f.root.join("out")).unwrap().count(), 0);
+}
+
+fn click(x: u16, y: u16) -> RawInputEvent {
+    RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: x,
+        row: y,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+#[test]
+fn browser_replaces_only_the_pane_interior_and_keeps_sibling_input_live() {
+    use crate::protocol::SurfaceRect;
+    let mut f = Fixture::new();
+    f.open();
+    let mut surface = crate::client::shell::tests::surface();
+    let mut buf = Buffer::empty(Rect::new(0, 0, 90, 18));
+    for cell in &mut buf.content {
+        cell.set_symbol("#");
+    }
+    let mut cursor = surface.frame.cursor.clone().unwrap();
+    cursor.x = 4;
+    surface.frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buf, Some(cursor), &[]);
+    surface.panes[0].rect = SurfaceRect {
+        x: 40,
+        y: 0,
+        width: 50,
+        height: 18,
+    };
+    surface.panes[0].inner_rect = SurfaceRect {
+        x: 41,
+        y: 1,
+        width: 48,
+        height: 16,
+    };
+    let mut other = surface.panes[0].clone();
+    other.pane_id = "pane_2".into();
+    other.rect = SurfaceRect {
+        x: 0,
+        y: 0,
+        width: 40,
+        height: 18,
+    };
+    other.inner_rect = SurfaceRect {
+        x: 1,
+        y: 1,
+        width: 38,
+        height: 16,
+    };
+    other.focused = false;
+    surface.panes.push(other);
+    f.state.set_pane_surface(surface.clone());
+    let frame = f.state.compose(130, 24).unwrap();
+    let pane = f.state.hits.panes[0].inner_rect;
+    assert_eq!(f.state.files.hits.bounds, pane);
+    assert!(frame.cursor.is_none());
+    let rendered = frame.to_ratatui_buffer().unwrap();
+    assert_eq!(rendered[(pane.x - 1, pane.y)].symbol(), "#");
+    assert_eq!(rendered[(pane.right(), pane.y)].symbol(), "#");
+    assert_eq!(rendered[(pane.x, pane.y - 1)].symbol(), "#");
+    assert_eq!(rendered[(pane.x, pane.bottom())].symbol(), "#");
+    assert_eq!(rendered[(pane.x + 1, pane.y)].symbol(), "L");
+    assert_eq!(rendered[(pane.x + 23, pane.y + 7)].symbol(), "│");
+    assert_eq!(rendered[(pane.x, pane.y + 7)].symbol(), " ");
+    assert_eq!(f.state.files.hits.headers[1].right(), pane.right());
+    let patch_row = |x| crate::protocol::PaneSurfacePatchRow {
+        x,
+        y: 1,
+        cells: vec![crate::protocol::CellData::from_ratatui_cell(
+            &ratatui::buffer::Cell::new("!"),
+        )],
+    };
+    let patch = crate::protocol::PaneSurfacePatch {
+        boot_id: surface.boot_id.clone(),
+        projection_revision: 1,
+        base_surface_revision: 1,
+        surface_revision: 2,
+        panes: surface.panes.clone(),
+        rows: vec![patch_row(41), patch_row(1)],
+        cursor: surface.frame.cursor.clone(),
+    };
+    let ClientPaneSurfacePatchOutcome::Applied(Some(update)) =
+        f.state.apply_pane_surface_patch(patch)
+    else {
+        panic!("redrew the whole screen for a two-row update")
+    };
+    assert_eq!(update.rows.len(), 1);
+    assert_eq!(update.rows[0].x, f.state.hits.panes[1].inner_rect.x);
+    assert!(update.cursor.is_none());
+    assert_eq!(
+        f.state.pane_surface.as_ref().unwrap().frame.cells[90 + 41].symbol,
+        "!"
+    );
+    assert!(f.state.clipboard_image_target().is_none());
+    let paste = || RawInputEvent::Paste("guard".into());
+    assert!(f.state.handle_raw_events(vec![paste()]).requests.is_empty());
+
+    let mut s = snapshot();
+    s.panes[0].focused = false;
+    let mut second = s.panes[0].clone();
+    second.pane_id = "pane_2".into();
+    second.focused = true;
+    s.focused_pane_id = Some(second.pane_id.clone());
+    s.panes.push(second);
+    s.revision += 1;
+    surface.projection_revision = s.revision;
+    surface.surface_revision = 3;
+    surface.panes[0].focused = false;
+    surface.panes[1].focused = true;
+    f.state
+        .set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 3, Box::new(s));
+    f.state.set_pane_surface(surface);
+    assert!(!f.state.browsing_files());
+    let frame = f.state.compose(130, 24).unwrap();
+    assert!(frame.cursor.is_some());
+    assert_eq!(f.state.files.hits.bounds, pane);
+    assert_eq!(f.state.visible_file_area(), Some(pane));
+    let typed = f.state.handle_raw_events(vec![paste()]);
+    assert!(
+        matches!(typed.requests.as_slice(), [ClientMessage::ClientShellPaneInput{pane_id,..}] if pane_id == "pane_2")
+    );
+    let focus = f
+        .state
+        .handle_raw_events(vec![click(pane.x + 5, pane.y + 3)]);
+    assert!(
+        matches!(focus.actions.as_slice(), [ClientShellAction::Endpoint{request,..}] if matches!(&request.method,crate::api::schema::Method::PaneFocus(p) if p.pane_id=="pane_1"))
+    );
+    assert!(focus.requests.is_empty());
+    let small = f.state.compose(96, 13).unwrap();
+    let area = f.state.files.hits.bounds;
+    assert_eq!(area, pane.intersection(f.state.layout(96, 13).pane_surface));
+    assert!(area.right() <= small.width && area.bottom() <= small.height);
+}
+
+#[test]
+fn agent_click_parks_the_browser_and_reused_pane_ids_cannot_take_it_over() {
+    let mut f = Fixture::new();
+    f.open();
+    f.key(KeyCode::Tab);
+    let mut buf = Buffer::empty(Rect::new(0, 0, 100, 20));
+    f.state.files.hits = f
+        .state
+        .render_files(&mut buf, Rect::new(26, 1, 74, 19), false);
+    f.state
+        .hits
+        .endpoint_agents
+        .push((Rect::new(1, 10, 20, 1), f.remote.clone(), "pane_1".into()));
+    let out = f.state.handle_raw_events(vec![click(3, 10)]);
+    assert!(
+        matches!(out.actions.as_slice(),[ClientShellAction::ActivateEndpoint{endpoint_id,..}] if endpoint_id == &f.remote)
+    );
+    assert!(f.state.activate_endpoint_projection(&f.remote));
+    assert!(!f.state.browsing_files());
+    assert_eq!(f.state.visible_file_area(), None);
+    assert!(f
+        .state
+        .activate_endpoint_projection(&ClientEndpointId::Local));
+    assert!(f.state.browsing_files());
+    assert_eq!(f.state.files.active, 1);
+    assert!(f.state.files.panels[1].listing.is_some());
+    f.state
+        .set_endpoint_snapshot_for_generation(&ClientEndpointId::Local, 4, Box::new(snapshot()));
+    assert!(!f.state.browsing_files());
+    assert!(f.state.files.owner.is_none());
+}
+
+#[test]
+fn fixed_directory_copy_finishes_in_background_but_paste_cannot_follow_focus() {
+    let mut f = Fixture::new();
+    fs::write(f.root.join("in/one.md"), b"one").unwrap();
+    f.open();
+    f.remember();
+    let read = f.key(KeyCode::F(5)).actions.pop().unwrap();
+    assert!(f.state.activate_endpoint_projection(&f.remote));
+    let stage = f.respond(read).actions.pop().unwrap();
+    let listing = f.respond(stage).actions.pop().unwrap();
+    f.respond(listing);
+    assert_eq!(fs::read(f.root.join("out/one.md")).unwrap(), b"one");
+    assert_eq!(f.state.files.panels[1].last(), 1);
+    f.menu(ClientContextMenuAction::Clipboard);
+    let request = f.key(KeyCode::Enter).actions.pop().unwrap();
+    assert!(f
+        .state
+        .activate_endpoint_projection(&ClientEndpointId::Local));
+    let late = f.respond(request);
+    assert!(late.requests.is_empty() && late.actions.is_empty());
+    assert!(f.state.browsing_files());
+    f.key(KeyCode::Esc);
+    assert!(f.state.files.owner.is_none());
 }

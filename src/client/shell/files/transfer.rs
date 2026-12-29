@@ -102,6 +102,12 @@ fn quote(path: &str) -> String {
 }
 
 impl Files {
+    pub(super) fn copying(&self) -> bool {
+        self.transfer
+            .as_ref()
+            .is_some_and(|t| t.directory.is_some())
+    }
+
     pub(super) fn cancel(&mut self, out: &mut ClientShellInput) {
         if let Some(t) = self.transfer.take() {
             for machine in [&t.item.machine, &t.destination] {
@@ -197,8 +203,21 @@ impl ClientShellState {
         false
     }
 
+    /// Listings and F5 copies have fixed endpoints. Only a foreground
+    /// clipboard action may paste input into a terminal.
+    pub(crate) fn background_file_requests(&self) -> bool {
+        self.files.copying() || (self.files.owner.is_some() && self.files.transfer.is_none())
+    }
+
+    pub(crate) fn file_view_visible(&self) -> bool {
+        matches!(self.overlay, Some(ClientShellOverlay::Files))
+            || self.visible_file_area().is_some()
+    }
+
     pub(crate) fn tick_files(&mut self, now: Instant) -> bool {
-        if !matches!(self.overlay, Some(ClientShellOverlay::Files)) {
+        if !matches!(self.overlay, Some(ClientShellOverlay::Files))
+            && !self.background_file_requests()
+        {
             return false;
         }
         let mut repaint = false;
@@ -225,7 +244,10 @@ impl ClientShellState {
         data: &str,
     ) -> ClientShellInput {
         let mut out = ClientShellInput::default();
-        if data.len() > LIMIT || !matches!(self.overlay, Some(ClientShellOverlay::Files)) {
+        if data.len() > LIMIT
+            || !matches!(self.overlay, Some(ClientShellOverlay::Files))
+                && !self.background_file_requests()
+        {
             return out;
         }
         let Ok(Response { id, result }) = serde_json::from_str(data) else {
@@ -312,6 +334,8 @@ impl ClientShellState {
                     pane_id: pane_id.clone(),
                     events: vec![ClientPaneInputEvent::Paste(quote(&path))],
                 });
+                self.files.clipboard = None;
+                self.files.hits = Hits::default();
                 self.overlay = None;
             }
         }

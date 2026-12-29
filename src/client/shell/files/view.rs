@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default)]
 pub(in crate::client::shell) struct Hits {
     pub(in crate::client::shell) area: Rect,
+    pub(super) bounds: Rect,
     pub(super) rows: [Rect; 2],
     pub(super) headers: [Rect; 2],
     pub(super) top: [usize; 2],
@@ -47,7 +48,12 @@ fn row(rect: Rect, n: u16) -> Rect {
 }
 
 impl ClientShellState {
-    pub(in crate::client::shell) fn render_files(&self, b: &mut Buffer) -> Hits {
+    pub(in crate::client::shell) fn render_files(
+        &self,
+        b: &mut Buffer,
+        bounds: Rect,
+        clipboard: bool,
+    ) -> Hits {
         let p = &self.config.palette;
         let f = &self.files;
         let base = Style::default().fg(p.text).bg(p.panel_bg);
@@ -56,12 +62,20 @@ impl ClientShellState {
             .bg(p.accent)
             .fg(panel_contrast_fg(p))
             .add_modifier(Modifier::BOLD);
-        let screen = b.area;
-        let mut hits = Hits::default();
+        // Surfaces can retain their previous dimensions during a resize.
+        let screen = bounds.intersection(b.area);
+        let mut hits = Hits {
+            bounds: screen,
+            ..Hits::default()
+        };
+        if !clipboard {
+            ratatui::widgets::Widget::render(ratatui::widgets::Clear, screen, b);
+            b.set_style(screen, base);
+        }
         if screen.width < 24 || screen.height < 7 {
             hits.area = screen;
             if !screen.is_empty() {
-                line(b, row(screen, 0), "Enlarge window · Esc", highlight);
+                line(b, row(screen, 0), "Enlarge pane · Esc", highlight);
             }
             return hits;
         }
@@ -79,9 +93,7 @@ impl ClientShellState {
                 width,
                 height,
             );
-            let Some(inner) = panel(b, hits.area, p.accent, p.panel_bg) else {
-                return hits;
-            };
+            let inner = hits.area;
             let count = inner.height - 2;
             let top = (picker.cursor + 1).saturating_sub(count as usize);
             hits.rows[0] = Rect::new(inner.x, inner.y + 1, inner.width, count);
@@ -119,7 +131,7 @@ impl ClientShellState {
             );
             return hits;
         }
-        if let Some(selected) = f.clipboard {
+        if let Some(selected) = f.clipboard.filter(|_| clipboard) {
             let width = screen.width.min(72);
             let height = screen.height.min(5 + f.history.len().max(1) as u16);
             let (x, y) = f
@@ -127,8 +139,8 @@ impl ClientShellState {
                 .as_ref()
                 .map_or((screen.x, screen.y), |menu| (menu.x, menu.y));
             hits.area = Rect::new(
-                x.min(screen.right() - width),
-                y.min(screen.bottom() - height),
+                x.clamp(screen.x, screen.right() - width),
+                y.clamp(screen.y, screen.bottom() - height),
                 width,
                 height,
             );
@@ -187,23 +199,20 @@ impl ClientShellState {
         }
 
         hits.area = screen;
-        let mid = screen.width / 2;
+        let mid = (screen.width - 1) / 2;
+        for y in screen.y..screen.bottom() - 2 {
+            b[(screen.x + mid, y)]
+                .set_symbol("│")
+                .set_style(base.fg(p.overlay0));
+        }
         for (i, side) in f.panels.iter().enumerate() {
-            let area = Rect::new(
-                if i == 0 { screen.x } else { screen.x + mid },
+            let inner = Rect::new(
+                if i == 0 { screen.x } else { screen.x + mid + 1 },
                 screen.y,
-                if i == 0 { mid } else { screen.width - mid },
+                if i == 0 { mid } else { screen.width - mid - 1 },
                 screen.height - 2,
             );
-            let active = i == f.active;
-            let Some(inner) = panel(
-                b,
-                area,
-                if active { p.accent } else { p.overlay0 },
-                p.panel_bg,
-            ) else {
-                continue;
-            };
+            let active = i == f.active && self.browsing_files();
             let machine = side
                 .machine
                 .as_ref()
@@ -290,30 +299,35 @@ impl ClientShellState {
         } else {
             " Tab switch panel   Enter open   Backspace up   ~ home".into()
         };
-        for offset in [2, 1] {
-            for x in screen.x..screen.right() {
-                b[(x, screen.bottom() - offset)]
-                    .set_symbol(" ")
-                    .set_style(base);
-            }
-        }
         line(b, row(screen, screen.height - 2), &text, base);
         let mut x = screen.x;
-        for (key, label) in [
-            (KeyCode::F(2), " F2 Clipboard "),
-            (
-                KeyCode::F(5),
-                if f.active == 0 {
-                    " F5 Copy → "
-                } else {
-                    " F5 Copy ← "
-                },
-            ),
-            (KeyCode::F(6), " F6 Machine "),
-            (KeyCode::F(4), " F4 Hidden "),
-            (KeyCode::F(9), " F9 Reload "),
-            (KeyCode::Esc, " Esc Close "),
-        ] {
+        let buttons = if screen.width < 74 {
+            [
+                (KeyCode::F(2), "F2 Clip"),
+                (KeyCode::F(5), if f.active == 0 { "F5 →" } else { "F5 ←" }),
+                (KeyCode::F(6), "F6 Host"),
+                (KeyCode::Esc, "Esc"),
+                (KeyCode::F(4), "F4 Hidden"),
+                (KeyCode::F(9), "F9 Reload"),
+            ]
+        } else {
+            [
+                (KeyCode::F(2), " F2 Clipboard "),
+                (
+                    KeyCode::F(5),
+                    if f.active == 0 {
+                        " F5 Copy → "
+                    } else {
+                        " F5 Copy ← "
+                    },
+                ),
+                (KeyCode::F(6), " F6 Machine "),
+                (KeyCode::F(4), " F4 Hidden "),
+                (KeyCode::F(9), " F9 Reload "),
+                (KeyCode::Esc, " Esc Close "),
+            ]
+        };
+        for (key, label) in buttons {
             let w = display_width(label);
             if w > screen.right().saturating_sub(x) {
                 break;
