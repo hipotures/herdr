@@ -72,7 +72,23 @@ pub(super) fn render_settings_overlay(
             .any(|integration| integration.state == crate::api::schema::IntegrationState::Outdated);
     let mut tab_x = inner.x;
     let mut tab_hits = Vec::new();
-    for section in ClientSettingsSection::ALL {
+    // Keep the active tab visible on narrow desktops.
+    let tabs = ClientSettingsSection::ALL;
+    let active = tabs
+        .iter()
+        .position(|s| *s == settings.section)
+        .unwrap_or(0);
+    let mut start = active;
+    let mut used = 0;
+    for (i, section) in tabs[..=active].iter().enumerate().rev() {
+        let badge = *section == ClientSettingsSection::Integrations && integration_badge;
+        used += display_width(section.label()) + 2 + u16::from(badge) * 2 + u16::from(i != active);
+        if used > inner.width {
+            break;
+        }
+        start = i;
+    }
+    for section in &tabs[start..] {
         let badge = *section == ClientSettingsSection::Integrations && integration_badge;
         let label = if badge {
             format!(" ● {} ", section.label())
@@ -194,6 +210,28 @@ pub(super) fn render_settings_overlay(
                 &mut choice_hits,
             );
         }
+        ClientSettingsSection::Clipboard => {
+            let limits = super::super::settings::CLIPBOARD_LIMITS
+                .iter()
+                .map(|&n| {
+                    if n == super::super::received::DEFAULT_HISTORY {
+                        format!("{n} files (default)")
+                    } else {
+                        format!("{n} files")
+                    }
+                })
+                .collect::<Vec<_>>();
+            render_choice_section(
+                buffer,
+                content,
+                "received file history in Files",
+                "Keep the latest entries. Lowering the limit drops older entries now.",
+                &limits.iter().map(String::as_str).collect::<Vec<_>>(),
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
         ClientSettingsSection::Integrations => {
             render_integrations(buffer, content, settings, palette);
         }
@@ -283,9 +321,15 @@ fn render_choice_section(
         description,
         Style::default().fg(palette.overlay1).bg(palette.panel_bg),
     );
-    let row_gap = u16::from(choices.len() > 2);
-    for (index, choice) in choices.iter().enumerate() {
-        let y = area.y + 3 + index as u16 * (1 + row_gap);
+    let room = usize::from(area.height.saturating_sub(3));
+    let stride = if choices.len() > 2 && room >= choices.len() * 2 - 1 {
+        2
+    } else {
+        1
+    };
+    let scroll = (selected + 1).saturating_sub(room);
+    for (index, choice) in choices.iter().enumerate().skip(scroll) {
+        let y = area.y + 3 + (index - scroll) as u16 * stride;
         if y >= area.bottom() {
             break;
         }

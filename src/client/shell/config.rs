@@ -51,6 +51,7 @@ impl ClientShellState {
         // Keyboard navigation temporarily reveals workspaces. Only an explicit
         // machine toggle changes the saved preference.
         let preferences = preferences::ClientChromePreferences {
+            clipboard_history: self.config.preferences.clipboard_history,
             collapsed_machines: self.config.preferences.collapsed_machines.clone(),
             expanded_machines: self.config.preferences.expanded_machines.clone(),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),

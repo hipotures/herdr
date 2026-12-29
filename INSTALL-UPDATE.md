@@ -97,7 +97,9 @@ Copying or saving from this menu highlights the chosen files in green for
 a manual copy to the system clipboard, incoming files wait in the queue and
 leave that clipboard alone. Browsing never starts a timer.
 After 60 seconds the pane and machine notifications expire. Files keeps the
-last 50 entries for this desktop session. Received shows when the file arrived
+last 50 entries by default. In **Settings → Clipboard**, choose 10, 25, 50,
+100, 200 or 500 files and press Enter. Lowering this limit immediately
+forgets the oldest entries. Only the limit persists across desktop sessions. Received shows when the file arrived
 in desktop local time. Right-click the icon and use
 Delete to forget a file immediately. The queue lasts until the desktop client
 exits. You can also reach it with prefix, F3, then r. The numbered items in

@@ -401,6 +401,7 @@ pub(super) enum ClientSettingsSection {
     Sound,
     Toast,
     Integrations,
+    Clipboard,
 }
 
 impl ClientSettingsSection {
@@ -410,6 +411,7 @@ impl ClientSettingsSection {
         Self::Sound,
         Self::Toast,
         Self::Integrations,
+        Self::Clipboard,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -419,6 +421,7 @@ impl ClientSettingsSection {
             Self::Sound => "sound",
             Self::Toast => "toasts",
             Self::Integrations => "integrations",
+            Self::Clipboard => "clipboard",
         }
     }
 }

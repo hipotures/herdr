@@ -575,3 +575,65 @@ fn files_history_rotates_and_keeps_copied_entries_after_pane_expiry() {
         [std::path::Path::new("/cache/new.md")]
     );
 }
+
+#[test]
+fn clipboard_setting_trims_only_on_apply_and_persists_without_file_paths() {
+    let path = std::env::temp_dir().join(format!(
+        "herdr-history-{}.json",
+        crate::client::endpoint::ProfileId::generate()
+    ));
+    let (mut shell, remote) = desktop();
+    shell.config.preferences_path = Some(path.clone());
+    shell.config.preferences.clipboard_history = Some(999);
+    assert_eq!(shell.clipboard_history_limit(), 50);
+    for i in 0..15 {
+        send(&mut shell, &remote, &format!("/cache/{i}.md"), false);
+    }
+    shell.open_settings_overlay();
+    draw(&mut shell);
+    let tab = shell
+        .hits
+        .settings_tabs
+        .iter()
+        .find(|(_, s)| *s == ClientSettingsSection::Clipboard)
+        .unwrap()
+        .0;
+    click(&mut shell, tab);
+    assert!(draw(&mut shell).contains("50 files (default)"));
+    assert_eq!(shell.hits.settings_choices.len(), 6);
+    let choice = shell.hits.settings_choices[0].0;
+    click(&mut shell, choice);
+    shell.handle_input_bytes(b"\x1b");
+    assert_eq!(shell.received.count(), 15);
+    assert!(!path.exists());
+    shell.open_settings_overlay();
+    shell.handle_input_bytes(b"\x1b[D");
+    assert!(matches!(
+        shell.overlay,
+        Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
+            section: ClientSettingsSection::Clipboard,
+            selected: 2,
+            ..
+        }))
+    ));
+    shell.compose(42, 18).unwrap();
+    assert!(shell
+        .hits
+        .settings_tabs
+        .iter()
+        .any(|(r, s)| *s == ClientSettingsSection::Clipboard && r.width >= 11));
+    shell.move_settings_selection(-2);
+    let out = shell.handle_input_bytes(b"\r");
+    assert!(out.requests.is_empty() && out.actions.is_empty());
+    assert_eq!(shell.received.count(), 10);
+    assert_eq!(shell.received.file_row(0).unwrap().0, "5.md");
+    shell.persist_chrome_preferences(&mut ClientShellInput::default());
+    let json = std::fs::read_to_string(&path).unwrap();
+    assert!(!json.contains("/cache/"));
+    let restored = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+    );
+    assert_eq!(restored.clipboard_history_limit(), 10);
+    assert_eq!(restored.received.count(), 0);
+    std::fs::remove_file(path).unwrap();
+}

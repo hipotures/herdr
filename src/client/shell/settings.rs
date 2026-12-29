@@ -1,6 +1,8 @@
 use super::*;
 use crossterm::event::{KeyCode, KeyModifiers};
 
+pub(super) const CLIPBOARD_LIMITS: &[usize] = &[10, 25, received::DEFAULT_HISTORY, 100, 200, 500];
+
 pub(super) fn normalized_theme_name(name: &str) -> String {
     name.to_lowercase().replace([' ', '_'], "-")
 }
@@ -45,12 +47,24 @@ impl ClientShellState {
         }));
     }
 
+    pub(super) fn clipboard_history_limit(&self) -> usize {
+        self.config
+            .preferences
+            .clipboard_history
+            .filter(|limit| CLIPBOARD_LIMITS.contains(limit))
+            .unwrap_or(received::DEFAULT_HISTORY)
+    }
+
     fn selected_index_for_settings_section(&self, section: ClientSettingsSection) -> usize {
         match section {
             ClientSettingsSection::Theme => theme_index(&self.config.theme_name),
             ClientSettingsSection::Indicators => indicator_index(self.config.status_indicators),
             ClientSettingsSection::Sound => usize::from(!self.config.sound_enabled),
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
+            ClientSettingsSection::Clipboard => CLIPBOARD_LIMITS
+                .iter()
+                .position(|&n| n == self.clipboard_history_limit())
+                .expect("validated clipboard limit"),
             ClientSettingsSection::Integrations => 0,
         }
     }
@@ -99,6 +113,7 @@ impl ClientShellState {
                 ClientSettingsSection::Theme => crate::config::THEME_NAMES.len(),
                 ClientSettingsSection::Indicators | ClientSettingsSection::Sound => 2,
                 ClientSettingsSection::Toast => 4,
+                ClientSettingsSection::Clipboard => CLIPBOARD_LIMITS.len(),
                 ClientSettingsSection::Integrations => settings.integrations.len(),
             },
             _ => 0,
@@ -221,6 +236,16 @@ impl ClientShellState {
                     crate::config::ConfigEdit::ToastDelivery(delivery),
                     outcome,
                 );
+            }
+            ClientSettingsSection::Clipboard => {
+                let Some(&limit) = CLIPBOARD_LIMITS.get(selected) else {
+                    return;
+                };
+                self.config.preferences.clipboard_history = Some(limit);
+                self.persist_chrome_preferences(outcome);
+                self.trim_received_history();
+                self.cancel_settings_overlay();
+                outcome.repaint = true;
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),
         }

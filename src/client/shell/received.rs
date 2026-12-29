@@ -255,11 +255,12 @@ impl ClientShellState {
     }
 
     pub(super) fn trim_received_history(&mut self) {
+        let limit = self.clipboard_history_limit();
         let queue = &mut self.received;
-        if queue.count() <= DEFAULT_HISTORY {
+        if queue.count() <= limit {
             return;
         }
-        while queue.count() > DEFAULT_HISTORY {
+        while queue.count() > limit {
             let old = queue.entries.pop_front().expect("nonempty history");
             self.files.queue_removed(0, queue.entries.len());
             queue.expires.remove(&old.path);
