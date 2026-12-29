@@ -857,6 +857,12 @@ impl HeadlessServer {
         &mut self,
         mut msg: api::ApiRequestMessage,
     ) -> bool {
+        // File parts are public socket requests, never endpoint-to-endpoint RPC.
+        // They do not project pane focus or cause a redraw.
+        if let api::schema::Method::FileSend(part) = msg.request.method {
+            self.send_file_part(msg.request.id, part, msg.respond_to);
+            return false;
+        }
         let target_before = self.default_shell_target();
         let popup_before = self.app.state.popup_pane.is_some();
         let method_claims_geometry = Self::public_request_may_change_geometry(&msg.request.method);

@@ -5,6 +5,38 @@ checkout to keep its patches. `herdr update` and `herdr update --handoff`
 download official releases and can replace the patched binary. Changing the
 update channel can also install an official binary.
 
+## Which branch should I use?
+
+Build and update from **`master`**. This fork keeps its tested changes together
+there. Start new work from `master` and merge it back after verification.
+
+| Branch | Purpose |
+| --- | --- |
+| `master` | Integrated build, including the earlier fork patches and file transfers |
+| `fork/improvements` | Historical checkpoint before file transfers |
+| `feat/herdr-drop` | File transfer checkpoint for comparisons before performance changes |
+| `perf/herdr-runtime` | Runtime measurements and optimizations in progress |
+
+Use `git log --oneline master..perf/herdr-runtime` to see which performance
+changes are still pending. Switching branches does not update a running server.
+
+## Send a file over an existing connection
+
+Use an updated server and CLI on the sending machine and an updated Linux
+client on the desktop. On the desktop, install `wl-copy` (Wayland) or `xclip`
+(X11). Start the client with `HERDR_RECEIVE_FILES=1 herdr`. Only enable this
+for trusted machines. Processes on the active machine can send files to the
+desktop and replace its clipboard.
+
+Select the machine in Herdr and run `herdr file send "report.pdf"` in its
+pane. After the clipboard confirmation, press **Ctrl+V** in an application
+that accepts files. Each file can be up to 100 MiB. To paste two attachments,
+send and paste them one at a time. See the [CLI reference](docs/next/website/src/content/docs/cli-reference.mdx#send-files-to-the-desktop)
+for cache locations and limits.
+
+The [optional Herdr Drop plugin](plugins/herdr-drop/README.md) provides a
+separate GTK window for drag and drop. The native command works without it.
+
 ## Build the installation archive
 
 After synchronizing the source and preserving the fork patches, run:

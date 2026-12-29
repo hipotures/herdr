@@ -206,6 +206,7 @@ pub(super) fn do_handshake(
             endpoint_keybindings,
             mouse_capture,
             surface_active,
+            receive_files: super::received_files::enabled(),
             surface_reuse: true,
             surface_delta: true,
             surface_scroll: true,

@@ -23,6 +23,7 @@ mod config;
 mod copy_mode;
 mod detect;
 mod events;
+mod file_transfer;
 use ghostty_vt as ghostty;
 mod handoff_runtime;
 mod input;
@@ -626,6 +627,7 @@ fn main() -> io::Result<()> {
         println!("       herdr worktree <subcommand> ...");
         println!("       herdr tab <subcommand> ...");
         println!("       herdr notification <subcommand> ...");
+        println!("       herdr file send <path>...");
         println!("       herdr agent <subcommand> ...");
         println!("       herdr pane <subcommand> ...");
         println!("       herdr session <subcommand> ...");
@@ -674,6 +676,10 @@ fn main() -> io::Result<()> {
                 "Git worktree helpers over the socket API",
             ),
             ("herdr tab <subcommand>", "Tab helpers over the socket API"),
+            (
+                "herdr file send <path>...",
+                "Send files to the foreground Herdr client",
+            ),
             (
                 "herdr notification <subcommand>",
                 "Notification helpers over the socket API",

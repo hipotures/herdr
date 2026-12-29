@@ -25,6 +25,7 @@ macro_rules! println {
 mod agent;
 mod api;
 mod completion;
+mod file;
 mod integration;
 mod machine;
 mod notification;
@@ -124,6 +125,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "worktree" => worktree::run_worktree_command(&args[2..])?,
         "tab" => tab::run_tab_command(&args[2..])?,
         "notification" => notification::run_notification_command(&args[2..])?,
+        "file" => file::run_file_command(&args[2..])?,
         "agent" => agent::run_agent_command(&args[2..])?,
         "terminal" => run_terminal_command(&args[2..])?,
         "pane" => pane::run_pane_command(&args[2..])?,
@@ -784,8 +786,11 @@ pub(super) fn send_request_unchecked(request: &Request) -> std::io::Result<serde
 fn ensure_server_protocol_compatible(client: &ApiClient, request_id: &str) -> std::io::Result<()> {
     let status = target::server_status(client)
         .map_err(|err| map_server_not_running_or_io(err, request_id, client))?;
-    let server_protocol = status
-        .protocol
+    check_protocol(status.protocol, request_id)
+}
+
+fn check_protocol(protocol: Option<u32>, request_id: &str) -> std::io::Result<()> {
+    let server_protocol = protocol
         .ok_or_else(|| std::io::Error::other("server ping did not include a protocol version"))?;
     let Some(response) =
         protocol_guard::mismatch_response(request_id, server_protocol, &target::restart_guidance())

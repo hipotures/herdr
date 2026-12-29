@@ -41,6 +41,7 @@ pub(super) fn command() -> Command {
         .subcommand(worktree_command())
         .subcommand(tab_command())
         .subcommand(notification_command())
+        .subcommand(file_command())
         .subcommand(agent_command())
         .subcommand(pane_command())
         .subcommand(terminal_command())
@@ -300,6 +301,21 @@ fn tab_command() -> Command {
                 .arg(required("label", "LABEL").num_args(1..)),
         )
         .subcommand(id_command("close", "tab_id", "Close a tab"))
+}
+
+fn file_command() -> Command {
+    Command::new("file")
+        .about("Transfer files over the current Herdr session")
+        .subcommand(
+            Command::new("send")
+                .about("Send regular files to the foreground client in order")
+                .arg(
+                    required("paths", "PATH")
+                        .num_args(1..)
+                        .value_hint(ValueHint::FilePath)
+                        .help("Local paths on this server. The last file goes on the desktop clipboard"),
+                ),
+        )
 }
 
 fn notification_command() -> Command {

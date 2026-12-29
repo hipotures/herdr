@@ -98,6 +98,7 @@ Raw socket method names use dot notation:
 | --- | --- |
 | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
 | Notification | `notification.show` |
+| Files | `file.send` |
 | Client | `client.window_title.set`, `client.window_title.clear` |
 | Session | `session.snapshot` |
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
@@ -110,6 +111,10 @@ Raw socket method names use dot notation:
 | Events | `events.subscribe`, `events.wait` |
 | Integrations | `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
+
+Use `herdr file send` to send a local file to the foreground Linux client. The server advertises `file_send` in its capabilities. The client must opt in with `HERDR_RECEIVE_FILES=1`. No source path or desktop destination path is part of the protocol.
+
+For `file.send`, repeat the same `transfer_id` (32 lowercase hex digits), `name` (basename) and `size` (bytes, up to 100 MiB) in each request. Set `index` to the zero-based part number and `data` to standard Base64 of the next 192 KiB or the remaining bytes. Include the whole file's lowercase hex `sha256` only on the last part. Send one final part with empty data for a zero-byte file. Wait for a matching `file_sent` result before sending the next part. On the final result, `clipboard` reports whether the client also copied the file to its clipboard. A timeout leaves delivery unconfirmed.
 
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait.
 

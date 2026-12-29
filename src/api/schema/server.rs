@@ -36,4 +36,7 @@ pub struct ServerCapabilities {
     /// Supports connection-scoped `server.ssh_agent.register` on the local JSON API.
     #[serde(default)]
     pub ssh_agent_registration: bool,
+    /// The local API can relay file.send to a consenting desktop client.
+    #[serde(default)]
+    pub file_send: bool,
 }

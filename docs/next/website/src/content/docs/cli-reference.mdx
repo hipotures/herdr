@@ -139,6 +139,20 @@ herdr notification show <title> [--body TEXT] [--position top-left|top-right|bot
 
 `notification show` uses the configured `[ui.toast]` delivery. `--position` only affects in-app Herdr toasts. `--sound` defaults to `none`; `done` and `request` play the existing finished and needs-attention sounds only when the notification is shown.
 
+## Send files to the desktop
+
+On the Linux desktop, start the Herdr client with `HERDR_RECEIVE_FILES=1 herdr`. Enable this only when you trust the connected servers and the processes in their sessions. They can send files to your desktop and replace its clipboard. Install `wl-copy` on Wayland or `xclip` on X11 for file paste.
+
+In a pane on the host that owns the files, run the following command.
+
+```bash
+herdr file send notes.md "final report.pdf"
+```
+
+Run `herdr file send [--] <path>...` directly on that host. The `--machine` prefix is unsupported. Herdr sends regular files in order over the existing connection to the foreground client. Symlinks and names starting with a dot are rejected. The limit is 100 MiB per file. Use `--` before names beginning with a hyphen.
+
+Paste the last file with **Ctrl+V** in an application that accepts files. If the clipboard is unavailable, the client displays the path of the saved copy. Each file has its own directory under `$XDG_RUNTIME_DIR/herdr-files` or, as a fallback, `/tmp/herdr-files-<euid>`. The cache holds up to 512 files or 1 GiB in total. Keep permanent copies elsewhere. New transfers clean up copies older than 24 hours.
+
 ## Sessions
 
 ```bash

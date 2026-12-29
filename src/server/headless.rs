@@ -77,6 +77,7 @@ use crate::server::terminal_attach::paste_payload_for_runtime;
 mod bootstrap;
 mod client_views;
 mod endpoint_requests;
+mod file_send;
 mod lifecycle;
 mod native_graphics;
 mod notifications;
@@ -208,6 +209,7 @@ pub struct HeadlessServer {
     next_client_id: u64,
     /// The client currently driving session-wide host presentation and side effects.
     foreground_client_id: Option<u64>,
+    file_send: Option<file_send::Transfer>,
     /// Ephemeral shell connection controlling PTY geometry for each stable tab id.
     tab_geometry_controllers: HashMap<String, u64>,
     /// Stable tab id whose viewers may see and interact with the one terminal popup.
@@ -364,6 +366,7 @@ impl HeadlessServer {
             #[cfg(unix)]
             next_client_id: 1,
             foreground_client_id: None,
+            file_send: None,
             tab_geometry_controllers: HashMap::new(),
             popup_owner_tab_id: None,
             client_shell_boot_id: format!(
@@ -479,6 +482,8 @@ impl HeadlessServer {
                 needs_full_render = true;
                 crate::render_prof::event("full_render_cause.metadata_expiry");
             }
+
+            self.expire_file_send(Instant::now());
 
             // 3. Drain API requests.
             if self.drain_api_requests_with_shutdown_check() {
@@ -944,6 +949,7 @@ impl HeadlessServer {
     }
 
     fn remove_client(&mut self, client_id: u64) -> bool {
+        self.disconnect_file_receiver(client_id);
         self.disconnect_native_graphics(client_id);
         let disconnected_focus = self
             .clients
@@ -2334,6 +2340,10 @@ impl HeadlessServer {
                 client.shell_mouse_capture = enabled;
                 client.host_mouse_capture_active = None;
                 true
+            }
+            ServerEvent::FileAck { client_id, ack } => {
+                self.receive_file_ack(client_id, ack);
+                false
             }
             ServerEvent::ClientShellPresentationSync { client_id, token } => {
                 let Some(client) = self.clients.get_mut(&client_id) else {

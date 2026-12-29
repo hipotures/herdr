@@ -1,6 +1,8 @@
 use super::*;
 
 mod event_fairness;
+#[cfg(unix)]
+mod file_send;
 mod native_graphics;
 #[path = "pane_move.rs"]
 mod pane_move_tests;
@@ -114,6 +116,7 @@ fn test_headless_server_with_event_hub(event_hub: api::EventHub) -> HeadlessServ
         #[cfg(unix)]
         next_client_id: 1,
         foreground_client_id: None,
+        file_send: None,
         tab_geometry_controllers: HashMap::new(),
         popup_owner_tab_id: None,
         client_shell_boot_id: "test-boot".into(),

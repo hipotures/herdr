@@ -94,6 +94,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | --- | --- |
 | 服务器 | `ping`、`server.stop`、`server.reload_config`、`server.agent_manifests`、`server.reload_agent_manifests` |
 | 通知 | `notification.show` |
+| 文件 | `file.send` |
 | 客户端 | `client.window_title.set`、`client.window_title.clear` |
 | 会话 | `session.snapshot` |
 | 工作区 | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
@@ -106,6 +107,10 @@ herdr pane read w1:p2 --source recent --lines 50
 | 事件 | `events.subscribe`、`events.wait` |
 | 集成 | `integration.install`、`integration.uninstall` |
 | 插件 | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
+
+使用 `herdr file send` 将本地文件发送至前台 Linux 客户端。服务端的功能列表须包含 `file_send`，客户端须设置 `HERDR_RECEIVE_FILES=1`。协议不传输源路径或目标路径。
+
+每次调用 `file.send` 时，使用相同的 `transfer_id`（32 位小写十六进制数）、`name`（文件名）和 `size`（字节数，最大 100 MiB）。`index` 从 0 开始，`data` 是接下来 192 KiB 或剩余字节的标准 Base64 编码。仅在最后一块中附加整个文件的小写十六进制 `sha256`。空文件只发送一个数据为空的末块。收到匹配的 `file_sent` 后再发送下一块。最后一次响应的 `clipboard` 表示客户端是否也已将文件复制到剪贴板。超时表示无法确认送达。
 
 `agent.wait` 由服务器拥有并由事件驱动。它会固定到已解析的窗格占用者,因此替换后的智能体不能满足该等待。`agent.prompt` 接受可选的 `wait` 对象,其中包含 `until` 和 `timeout_ms`;这样可在一个请求中提交提示并开始等待,避免两个独立调用之间的竞态。如果解析出的智能体已经是 `blocked`,`agent.prompt` 不会发送输入或开始等待,而是返回 `agent_blocked`。
 

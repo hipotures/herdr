@@ -120,6 +120,8 @@ const MAX_INPUT_EVENT_BATCH: usize = 4096;
 /// Channels owned by the server side of a client writer thread.
 #[derive(Clone, Debug)]
 pub(crate) struct ClientWriter {
+    /// This exact client connection opted in during endpoint negotiation.
+    pub(crate) receive_files: bool,
     /// Reliable control messages such as shutdown, notifications, and clipboard writes.
     pub(crate) control: ClientControlWriter,
     /// Droppable render messages. Capacity is one so slow clients cannot build lag.
@@ -136,6 +138,7 @@ impl ClientWriter {
     pub(crate) fn test_paused() -> Self {
         let queue = ClientWriterQueue::new();
         Self {
+            receive_files: false,
             control: ClientControlWriter::queue(queue.clone()),
             render: ClientRenderWriter::queue(queue),
         }
@@ -171,6 +174,7 @@ impl ClientWriter {
         let mut render_writer = ClientRenderWriter::queue(queue);
         render_writer.test_render = Some(render.clone());
         let writer = Self {
+            receive_files: false,
             control: control_writer,
             render: render_writer,
         };
@@ -520,6 +524,10 @@ pub(crate) enum ServerEvent {
     ClientShellFocus { client_id: u64, focused: bool },
     /// A client-owned shell updated its local mouse-capture preference.
     ClientShellMouseCapture { client_id: u64, enabled: bool },
+    FileAck {
+        client_id: u64,
+        ack: crate::file_transfer::FileAck,
+    },
     /// The committed shell asks the server to replay presentation effects before input resumes.
     ClientShellPresentationSync { client_id: u64, token: String },
     /// A client-owned shell invoked one endpoint operation through this connection.
@@ -705,6 +713,7 @@ pub(crate) fn handle_client_handshake(
         }
     };
 
+    let mut receive_files = false;
     let (
         client_cols,
         client_rows,
@@ -772,6 +781,7 @@ pub(crate) fn handle_client_handshake(
                 write_endpoint_rejection(&mut stream, code, reason);
                 return Ok(());
             }
+            receive_files = hello.receive_files;
             (
                 hello.surface_size.cols,
                 hello.surface_size.rows,
@@ -857,6 +867,7 @@ pub(crate) fn handle_client_handshake(
     // Create separate channels for reliable control messages and droppable renders.
     let writer_queue = ClientWriterQueue::new();
     let writer = ClientWriter {
+        receive_files,
         control: ClientControlWriter::queue(writer_queue.clone()),
         render: ClientRenderWriter::queue(writer_queue.clone()),
     };
@@ -1339,6 +1350,17 @@ fn client_read_loop_with_endpoint_controls(
                 }
             }
             ClientMessage::EndpointControl { kind, data }
+                if kind == crate::file_transfer::ACK_KIND =>
+            {
+                if data.len() > 4096 {
+                    continue;
+                }
+                let Ok(ack) = serde_json::from_str(&data) else {
+                    continue;
+                };
+                ServerEvent::FileAck { client_id, ack }
+            }
+            ClientMessage::EndpointControl { kind, data }
                 if kind == crate::protocol::endpoint::PRESENTATION_EFFECTS_SYNC_KIND =>
             {
                 ServerEvent::ClientShellPresentationSync {
@@ -1477,6 +1499,7 @@ mod tests {
             surface_reuse: false,
             surface_delta: false,
             surface_scroll: false,
+            receive_files: false,
             snapshot_codecs: vec![crate::protocol::endpoint::SNAPSHOT_CODEC_V1.into()],
             surface_codecs: vec![crate::protocol::endpoint::SURFACE_CODEC_V1.into()],
             input_codecs: vec![crate::protocol::endpoint::INPUT_CODEC_V1.into()],
@@ -1523,6 +1546,7 @@ mod tests {
         let queue = ClientWriterQueue::new();
         (
             ClientWriter {
+                receive_files: false,
                 control: ClientControlWriter::queue(queue.clone()),
                 render: ClientRenderWriter::queue(queue.clone()),
             },

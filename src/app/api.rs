@@ -946,6 +946,13 @@ impl App {
                     result: ResponseResult::Ok {},
                 }
             }
+            Method::FileSend(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "connection_local_only",
+                    "file.send requires the host's local JSON API",
+                );
+            }
             Method::ServerSshAgentRegister(_) => {
                 return responses::encode_error(
                     request.id,

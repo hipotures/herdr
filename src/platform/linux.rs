@@ -26,6 +26,9 @@ pub(crate) use super::unix_common::{
 #[cfg(test)]
 mod config_file_tests;
 
+mod files;
+pub(crate) use files::{file_receive_root, write_clipboard_file};
+
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 
@@ -1169,14 +1172,14 @@ fn run_clipboard_command(command: &ClipboardCommand, bytes: &[u8]) -> bool {
     }
     drop(stdin);
 
-    if command.program == "wl-copy" {
-        return wait_for_wl_copy_startup(child);
+    if command.program == "wl-copy" || command.args.contains(&"text/uri-list") {
+        return wait_for_clipboard_startup(child);
     }
 
     child.wait().map(|status| status.success()).unwrap_or(false)
 }
 
-fn wait_for_wl_copy_startup(mut child: std::process::Child) -> bool {
+fn wait_for_clipboard_startup(mut child: std::process::Child) -> bool {
     const STARTUP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(5);
 
@@ -1202,19 +1205,19 @@ fn detach_clipboard_owner(child: std::process::Child) -> bool {
     let child = std::sync::Arc::new(std::sync::Mutex::new(child));
     let reaper_child = std::sync::Arc::clone(&child);
     let reaper = std::thread::Builder::new()
-        .name("herdr-wl-copy-reaper".to_string())
+        .name("herdr-clipboard-reaper".to_string())
         .spawn(move || {
             let wait_result = match reaper_child.lock() {
                 Ok(mut child) => child.wait(),
                 Err(poisoned) => poisoned.into_inner().wait(),
             };
             if let Err(err) = wait_result {
-                tracing::warn!(pid, %err, "failed to reap wl-copy clipboard owner");
+                tracing::warn!(pid, %err, "failed to reap clipboard owner");
             }
         });
 
     if let Err(err) = reaper {
-        tracing::warn!(pid, %err, "failed to start wl-copy clipboard owner reaper");
+        tracing::warn!(pid, %err, "failed to start clipboard owner reaper");
         let mut child = match child.lock() {
             Ok(child) => child,
             Err(poisoned) => poisoned.into_inner(),

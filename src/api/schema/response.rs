@@ -48,6 +48,11 @@ pub enum ResponseResult {
         #[serde(default)]
         capabilities: Option<ServerCapabilities>,
     },
+    FileSent {
+        transfer_id: String,
+        index: u32,
+        clipboard: bool,
+    },
     SessionSnapshot {
         snapshot: Box<SessionSnapshot>,
     },

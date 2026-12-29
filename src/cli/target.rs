@@ -297,6 +297,7 @@ fn validate_machine_command(args: &[String]) -> Result<(), String> {
     let command = args.get(1).map(String::as_str).unwrap_or_default();
     let subcommand = args.get(2).map(String::as_str).unwrap_or_default();
     let supported = match command {
+        "file" => return Err("run `herdr file send` on the host that owns the files".into()),
         "workspace" | "worktree" | "tab" | "pane" | "notification" => true,
         "agent" => {
             subcommand != "attach"
@@ -449,6 +450,7 @@ mod tests {
             &["update"][..],
             &["config", "reset-keys"],
             &["machine", "remove", "mac"],
+            &["file", "send", "proof.md"],
             &["session", "delete", "default"],
             &["server", "live-handoff"],
             &["agent", "attach", "w4:p1"],

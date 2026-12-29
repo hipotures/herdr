@@ -447,8 +447,30 @@ pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
     begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup,
-    local_stream_peer_description, spawn_server_signal_monitor, RemoteBridgeWake,
+    local_stream_peer_description, open_file_for_transfer, spawn_server_signal_monitor,
+    RemoteBridgeWake,
 };
+
+#[cfg(not(unix))]
+pub(crate) fn open_file_for_transfer(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+pub(crate) fn file_receive_supported() -> bool {
+    cfg!(target_os = "linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn file_receive_root() -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::Error::other(
+        "receiving files requires a Linux desktop",
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn write_clipboard_file(_path: &std::path::Path) -> bool {
+    false
+}
 
 mod client_state;
 pub(crate) use client_state::{create_private_state_file, replace_file, sync_parent_directory};

@@ -33,6 +33,7 @@ mod image_files;
 mod input;
 mod loop_config;
 mod notifications;
+mod received_files;
 mod shell;
 mod shell_runtime;
 mod startup;
@@ -542,6 +543,7 @@ async fn run_client_loop(
     let stdin_tx = event_tx.clone();
 
     let mut endpoint_commands = endpoint_commands::EndpointCommands::default();
+    let mut file_inbox = received_files::Inbox::default();
 
     // Spawn the stdin reader thread.
     let will_query_host_terminal_theme = state.attach_escape.is_none();
@@ -1019,6 +1021,19 @@ async fn run_client_loop(
                 )?;
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
+            ClientLoopEvent::FileReceipt(receipt) => {
+                if let Some(message) = receipt.acknowledge(&mut write_stream) {
+                    let (width, height) = state.reported_size;
+                    let frame = state.shell.as_mut().and_then(|shell| {
+                        (!state.presentation_frozen && shell.show_clipboard_feedback(now, message))
+                            .then(|| shell.compose(width, height))
+                            .flatten()
+                    });
+                    if let Some(frame) = frame {
+                        state.present_frame(frame);
+                    }
+                }
+            }
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(data) => {
                 let image_bridge_active = endpoint_accepts_local_images(
@@ -2336,6 +2351,18 @@ async fn run_client_loop(
                         }
                     }
                     ServerMessage::EndpointControl { kind, data } => {
+                        if kind == crate::file_transfer::PART_KIND {
+                            if !state.presentation_frozen && pending_activation.is_none() {
+                                file_inbox.receive(
+                                    &write_stream,
+                                    endpoint_id,
+                                    generation,
+                                    data,
+                                    &event_tx,
+                                );
+                            }
+                            continue;
+                        }
                         if kind == crate::protocol::endpoint::PRESENTATION_EFFECTS_READY_KIND {
                             let progress = pending_activation.as_mut().map(|activation| {
                                 activation.receive_presentation_effects_ready(
@@ -2500,6 +2527,7 @@ async fn run_client_loop(
             }
             ClientLoopEvent::Timer => {
                 client_timer.fired();
+                file_inbox.retain_active(&write_stream);
                 #[cfg(unix)]
                 if let Ok(mut matcher) = state.direct_graphics_response.lock() {
                     matcher.expire();

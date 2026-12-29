@@ -135,6 +135,20 @@ herdr notification show <title> [--body TEXT] [--position top-left|top-right|bot
 
 `notification show` 使用配置的 `[ui.toast]` 投递方式。`--position` 只影响 Herdr 应用内的 toast。`--sound` 默认为 `none`;`done` 和 `request` 只在通知实际显示时播放已有的完成音和需要关注音。
 
+## 发送文件到桌面
+
+在 Linux 桌面上运行 `HERDR_RECEIVE_FILES=1 herdr` 启动 Herdr 客户端。请仅在信任所连接的服务器及其会话内进程时启用此功能。这些进程可以发送文件到桌面并替换剪贴板内容。要粘贴文件，请在 Wayland 上安装 `wl-copy`，或在 X11 上安装 `xclip`。
+
+在文件所在主机的窗格中运行以下命令。
+
+```bash
+herdr file send notes.md "final report.pdf"
+```
+
+请直接在文件所在的主机上运行 `herdr file send [--] <path>...`。此命令不支持 `--machine` 前缀。Herdr 通过现有连接将普通文件依次发送到前台客户端，每个文件最大 100 MiB。不接受符号链接和以点开头的文件名。文件名以连字符开头时，请在前面加上 `--`。
+
+在支持粘贴文件的应用中，可用 **Ctrl+V** 粘贴最后一个接收的文件。如果剪贴板不可用，客户端会显示已保存副本的路径。每个文件都保存在 `$XDG_RUNTIME_DIR/herdr-files` 下的单独目录中，备用位置为 `/tmp/herdr-files-<euid>`。缓存最多可保存 512 个文件，总计不超过 1 GiB。新的传输会清理超过 24 小时的副本，请将需要长期保留的文件复制到其他位置。
+
 ## 会话
 
 ```bash

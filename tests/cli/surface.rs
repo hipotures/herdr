@@ -303,6 +303,7 @@ fn root_and_command_group_help_point_agents_to_plain_text_docs() {
 #[test]
 fn subcommand_help_explains_automation_semantics_without_a_server() {
     let cases: &[(&[&str], &str)] = &[
+        (&["file", "send", "--help"], "desktop clipboard"),
         (&["agent", "wait", "--help"], "Without --until"),
         (
             &["agent", "prompt", "--help"],

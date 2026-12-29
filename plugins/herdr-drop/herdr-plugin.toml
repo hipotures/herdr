@@ -1,0 +1,18 @@
+id = "hipotures.drop"
+name = "Herdr Drop"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Send a selected research file to your Linux desktop over SSH."
+platforms = ["linux"]
+
+[[actions]]
+id = "send"
+title = "Send file to desktop"
+contexts = ["workspace"]
+command = ["python3", "-IB", "bridge.py", "send"]
+
+[[link_handlers]]
+id = "research-documents"
+title = "Send file to desktop"
+pattern = '(?i)^file://(localhost)?/home/[^/]+/(MATH-ARCH|DEV)/[^?#]+\.(md|txt|pdf|tex|bib|csv|tsv|png|jpe?g|webp|json|jsonl|py|rs|lean|ipynb|toml|zip)(#L[0-9]+(-L?[0-9]+)?)?$'
+action = "send"

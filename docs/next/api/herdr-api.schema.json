@@ -2151,6 +2151,49 @@
           ],
           "type": "object"
         },
+        "FilePart": {
+          "properties": {
+            "data": {
+              "description": "Standard base64 of 192 KiB (or the remaining bytes for the final part).",
+              "type": "string"
+            },
+            "index": {
+              "description": "Zero-based part number, acknowledged before the next part is sent.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "description": "A single visible file name without path components.",
+              "type": "string"
+            },
+            "sha256": {
+              "description": "Lowercase hex SHA-256 of the entire file, only on the last part.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "size": {
+              "description": "Total length in bytes, at most 100 MiB.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "transfer_id": {
+              "description": "Unique 32-character lowercase hex identifier for this file.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "transfer_id",
+            "index",
+            "name",
+            "size",
+            "data"
+          ],
+          "type": "object"
+        },
         "IntegrationInstallParams": {
           "properties": {
             "target": {
@@ -4785,6 +4828,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "file.send",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/FilePart"
             }
           },
           "required": [
@@ -9202,6 +9261,32 @@
             },
             {
               "properties": {
+                "clipboard": {
+                  "type": "boolean"
+                },
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "transfer_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "file_sent",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "transfer_id",
+                "index",
+                "clipboard"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "snapshot": {
                   "$ref": "#/schemas/success_response/$defs/SessionSnapshot"
                 },
@@ -10432,6 +10517,11 @@
                 "integer",
                 "null"
               ]
+            },
+            "file_send": {
+              "default": false,
+              "description": "The local API can relay file.send to a consenting desktop client.",
+              "type": "boolean"
             },
             "health_check": {
               "default": false,
