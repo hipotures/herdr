@@ -4,12 +4,21 @@ use crate::file_transfer::CHUNK_BYTES;
 
 pub(super) struct Transfer {
     item: Item,
+    paste: Option<Paste>,
     destination: Machine,
     directory: Option<String>,
     transfer: String,
     index: u32,
     phase: Phase,
     pending: Pending,
+}
+
+// The destination and file set are frozen on F8. Source paths belong to
+// the desktop, even when the file originally came from a third machine.
+struct Paste {
+    side: usize,
+    remaining: VecDeque<Selection>,
+    total: usize,
 }
 
 #[derive(PartialEq)]
@@ -23,8 +32,13 @@ impl Transfer {
     pub(super) fn progress(&self) -> String {
         let size = self.item.selection.stamp.size;
         let done = u64::from(self.index) * CHUNK_BYTES as u64;
+        let prefix = self
+            .paste
+            .as_ref()
+            .map(|p| format!("{}/{}  ", p.total - p.remaining.len(), p.total))
+            .unwrap_or_default();
         format!(
-            "{} · {}%   Esc cancel",
+            "{prefix}{} · {}%   Esc cancel",
             self.item.selection.name(),
             100 * done / size.max(1)
         )
@@ -102,6 +116,10 @@ fn quote(path: &str) -> String {
 }
 
 impl Files {
+    pub(in crate::client::shell) fn pasting_received(&self) -> bool {
+        self.transfer.as_ref().is_some_and(|t| t.paste.is_some())
+    }
+
     pub(super) fn copying(&self) -> bool {
         self.transfer
             .as_ref()
@@ -112,6 +130,9 @@ impl Files {
         if let Some(t) = self.transfer.take() {
             for machine in [&t.item.machine, &t.destination] {
                 self.request(machine, Operation::Cancel(t.transfer.clone()), out);
+            }
+            if let Some(paste) = t.paste {
+                self.load(paste.side, t.directory, out);
             }
             self.message = "Stopped waiting. A completed copy may remain.".into();
         }
@@ -139,6 +160,18 @@ impl Files {
             }
             (item, machine, Some(dir))
         };
+        self.begin_item(item, destination, directory, None, out);
+        Ok(())
+    }
+
+    fn begin_item(
+        &mut self,
+        item: Item,
+        destination: Machine,
+        directory: Option<String>,
+        paste: Option<Paste>,
+        out: &mut ClientShellInput,
+    ) {
         let transfer = crate::client::endpoint::ProfileId::generate().to_string();
         let selection = item.selection.clone();
         let (phase, op) = if directory.is_none() && item.machine == destination {
@@ -162,12 +195,43 @@ impl Files {
             index: 0,
             phase,
             pending,
+            paste,
         });
-        Ok(())
     }
 }
 
 impl ClientShellState {
+    pub(super) fn paste_received(
+        &mut self,
+        out: &mut ClientShellInput,
+    ) -> Result<(), &'static str> {
+        let side = self.files.active;
+        let panel = &self.files.panels[side];
+        let directory = panel.path().ok_or("Select a destination directory first")?;
+        let destination = panel.machine.clone().ok_or("Destination offline")?;
+        if self.file_machine(&destination.id).as_ref() != Some(&destination) {
+            return Err("Destination disconnected. Select it again.");
+        }
+        let machine = self
+            .file_machine(&ClientEndpointId::Local)
+            .ok_or("Local files unavailable")?;
+        let mut remaining = self.received.take_paste_snapshot()?;
+        let total = remaining.len();
+        let selection = remaining.pop_front().ok_or("No files to paste")?;
+        self.files.begin_item(
+            Item { machine, selection },
+            destination,
+            Some(directory),
+            Some(Paste {
+                side,
+                remaining,
+                total,
+            }),
+            out,
+        );
+        Ok(())
+    }
+
     pub(super) fn start_file_transfer(
         &mut self,
         clipboard: Option<usize>,
@@ -318,6 +382,31 @@ impl ClientShellState {
                 self.files.transfer = Some(t);
             }
             Ok(Some(path)) if t.directory.is_some() => {
+                if let Some(mut paste) = t.paste {
+                    // advance() checked the endpoint, generation, name and directory.
+                    self.received
+                        .remove(std::path::Path::new(&t.item.selection.path));
+                    if let Some(selection) = paste.remaining.pop_front() {
+                        self.files.begin_item(
+                            Item {
+                                machine: t.item.machine,
+                                selection,
+                            },
+                            t.destination,
+                            t.directory,
+                            Some(paste),
+                            &mut out,
+                        );
+                    } else {
+                        self.files.message = format!(
+                            "Pasted {} file(s) into {}",
+                            paste.total,
+                            t.directory.as_deref().unwrap_or_default()
+                        );
+                        self.files.load(paste.side, t.directory, &mut out);
+                    }
+                    return out;
+                }
                 self.files.message = format!("Copied to {path}");
                 let dest = self.files.active ^ 1;
                 self.files.load(dest, t.directory, &mut out);

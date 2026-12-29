@@ -56,7 +56,7 @@ impl Clipboard {
 use super::endpoint::{ClientEndpointId, EndpointRegistry};
 use super::ClientLoopEvent;
 use crate::file_transfer::{
-    receive::Receiver, FileAck, FilePart, ACK_KIND, CHUNK_BYTES, PART_KIND,
+    browser::Stamp, receive::Receiver, FileAck, FilePart, ACK_KIND, CHUNK_BYTES, PART_KIND,
 };
 use crate::protocol::ClientMessage;
 
@@ -168,7 +168,14 @@ fn receive_files(
                     }),
                     error,
                 },
-                saved,
+                saved: saved.map(|path| {
+                    let stamp = path
+                        .symlink_metadata()
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .map(|m| Stamp::new(&m));
+                    (path, stamp)
+                }),
             };
             if events
                 .blocking_send(ClientLoopEvent::FileReceipt(receipt))
@@ -190,14 +197,14 @@ fn receive_files(
 pub(super) struct Receipt {
     source: Source,
     ack: FileAck,
-    saved: Option<PathBuf>,
+    saved: Option<(PathBuf, Option<Stamp>)>,
 }
 
 impl Receipt {
     pub(super) fn acknowledge(
         self,
         endpoints: &mut EndpointRegistry,
-    ) -> Option<(ClientEndpointId, PathBuf, bool)> {
+    ) -> Option<(ClientEndpointId, PathBuf, Option<Stamp>, bool)> {
         if !endpoints.accepts(&self.source.id, self.source.generation) {
             return None;
         }
@@ -209,8 +216,8 @@ impl Receipt {
             },
         );
         // Never send the desktop path to the remote peer.
-        let path = self.saved.filter(|_| self.source.active(endpoints))?;
-        Some((self.source.id, path, self.ack.clipboard))
+        let (path, stamp) = self.saved.filter(|_| self.source.active(endpoints))?;
+        Some((self.source.id, path, stamp, self.ack.clipboard))
     }
 }
 
@@ -324,7 +331,7 @@ mod tests {
                 clipboard: true,
                 error: None,
             },
-            saved: Some("/private/desktop/test.pdf".into()),
+            saved: Some(("/private/desktop/test.pdf".into(), None)),
         }
     }
 

@@ -16,7 +16,7 @@ fn desktop() -> (ClientShellState, ClientEndpointId) {
 }
 
 fn send(shell: &mut ClientShellState, id: &ClientEndpointId, path: &str, copied: bool) {
-    shell.remember_received_file(id.clone(), path.into(), copied, Instant::now());
+    shell.remember_received_file(id.clone(), path.into(), None, copied, Instant::now());
 }
 
 fn click(shell: &mut ClientShellState, rect: Rect) {

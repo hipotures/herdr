@@ -38,6 +38,11 @@ file paths. F5 instead copies a file immediately to the opposite directory.
 Read the [file browser instructions](docs/next/website/src/content/docs/connecting-machines.mdx#switch-between-machines)
 for limits. This workflow leaves the desktop clipboard unchanged.
 
+In Files, press F8 or Ctrl+V to paste all files from the **📋** received
+queue into the active directory. Each confirmed save removes just that entry.
+A collision or failure stops the batch. Existing files, later arrivals and
+unsaved items stay intact. This action leaves the desktop clipboard alone.
+
 Local starts expanded and saved SSH machines start collapsed. The desktop
 client remembers each row you manually expand or collapse across reattaches.
 

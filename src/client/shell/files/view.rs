@@ -399,10 +399,17 @@ impl ClientShellState {
         };
         line(b, row(screen, screen.height - 2), &text, base);
         let mut x = screen.x;
-        let buttons = if screen.width < 74 {
+        let count = self.received.count();
+        let paste = if count > 0 {
+            format!("F8 Paste ({count})")
+        } else {
+            "F8 Paste".into()
+        };
+        let buttons = if screen.width < 90 {
             [
                 (KeyCode::F(2), "F2 Clip"),
                 (KeyCode::F(5), if f.active == 0 { "F5 →" } else { "F5 ←" }),
+                (KeyCode::F(8), paste.as_str()),
                 (KeyCode::F(6), "F6 Host"),
                 (KeyCode::Esc, "Esc"),
                 (KeyCode::F(4), "F4 Hidden"),
@@ -419,6 +426,7 @@ impl ClientShellState {
                         " F5 Copy ← "
                     },
                 ),
+                (KeyCode::F(8), paste.as_str()),
                 (KeyCode::F(6), " F6 Machine "),
                 (KeyCode::F(4), " F4 Hidden "),
                 (KeyCode::F(9), " F9 Reload "),
@@ -431,7 +439,12 @@ impl ClientShellState {
                 break;
             }
             let r = Rect::new(x, screen.bottom() - 1, w, 1);
-            line(b, r, label, highlight);
+            let style = if key == KeyCode::F(8) && count == 0 {
+                base.fg(p.overlay1)
+            } else {
+                highlight
+            };
+            line(b, r, label, style);
             hits.buttons.push((r, key));
             x = x.saturating_add(w + 1);
         }

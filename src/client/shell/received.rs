@@ -4,6 +4,7 @@
 use super::render::{display_width, panel, put_text};
 use super::*;
 use crate::client::received_files::{CopyRequest, FileAction, FileOutcome, RETRY_WINDOW};
+use crate::file_transfer::browser::{safe_path, Selection as FileSelection, Stamp};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -15,7 +16,7 @@ const NAME_WIDTH: u16 = 20;
 
 #[derive(Default)]
 pub(super) struct Received {
-    entries: VecDeque<(ClientEndpointId, PathBuf)>,
+    entries: VecDeque<(ClientEndpointId, PathBuf, Option<Stamp>)>,
     sources: HashSet<ClientEndpointId>,
     expires: HashMap<PathBuf, Instant>,
     next_expiry: Option<Instant>,
@@ -37,8 +38,40 @@ impl Received {
         self.sources.contains(id)
     }
 
-    fn remove(&mut self, path: &Path) {
-        self.entries.retain(|(_, file)| file != path);
+    /// Freeze just the files which existed at the time of the explicit paste.
+    /// Source identity is checked again by the local files service before read.
+    pub(super) fn take_paste_snapshot(&mut self) -> Result<VecDeque<FileSelection>, &'static str> {
+        if self.copying.is_some() {
+            return Err("File action still in progress");
+        }
+        if self.entries.is_empty() {
+            return Err("No received files to paste");
+        }
+        let items = self
+            .entries
+            .iter()
+            .map(|(_, p, stamp)| {
+                let path = p
+                    .to_str()
+                    .filter(|s| safe_path(s))
+                    .ok_or("Unsupported desktop path")?;
+                Ok(FileSelection {
+                    path: path.to_owned(),
+                    stamp: stamp
+                        .clone()
+                        .ok_or("Missing cached file. Request it again.")?,
+                })
+            })
+            .collect::<Result<VecDeque<_>, &'static str>>()?;
+        // Never time out an in-flight batch. Cancellation and errors leave
+        // every unacknowledged item in the queue, ready for another attempt.
+        self.expires.clear();
+        self.next_expiry = None;
+        Ok(items)
+    }
+
+    pub(super) fn remove(&mut self, path: &Path) {
+        self.entries.retain(|(_, file, _)| file != path);
         self.expires.remove(path);
         self.refresh();
     }
@@ -47,7 +80,7 @@ impl Received {
         self.next_expiry = self.expires.values().copied().min();
         self.sources.clear();
         self.sources
-            .extend(self.entries.iter().map(|(id, _)| id.clone()));
+            .extend(self.entries.iter().map(|(id, _, _)| id.clone()));
     }
 
     pub(super) fn count(&self) -> usize {
@@ -124,6 +157,7 @@ impl ClientShellState {
         &mut self,
         source: ClientEndpointId,
         path: PathBuf,
+        stamp: Option<Stamp>,
         copied: bool,
         now: Instant,
     ) {
@@ -134,13 +168,13 @@ impl ClientShellState {
         };
         let queue = &mut self.received;
         if queue.entries.len() >= crate::file_transfer::receive::MAX_FILES {
-            if let Some((_, old)) = queue.entries.pop_front() {
+            if let Some((_, old, _)) = queue.entries.pop_front() {
                 queue.expires.remove(&old);
                 queue.refresh();
             }
         }
         queue.sources.insert(source.clone());
-        queue.entries.push_back((source, path));
+        queue.entries.push_back((source, path, stamp));
         self.show_clipboard_feedback(now, message);
     }
 
@@ -152,7 +186,7 @@ impl ClientShellState {
             return false;
         }
         let expired = |path: &PathBuf| queue.expires.get(path).is_some_and(|t| *t <= now);
-        queue.entries.retain(|(_, path)| !expired(path));
+        queue.entries.retain(|(_, path, _)| !expired(path));
         if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
             let selected = menu.paths[menu.selected].clone();
             menu.paths.retain(|path| !expired(path));
@@ -230,15 +264,15 @@ impl ClientShellState {
         source: Option<&ClientEndpointId>,
         force_menu: bool,
     ) {
-        if self.received.copying.is_some() {
+        if self.received.copying.is_some() || self.files.pasting_received() {
             return;
         }
         let paths: Vec<_> = self
             .received
             .entries
             .iter()
-            .filter(|(id, _)| source.is_none_or(|filter| filter == id))
-            .map(|(_, path)| path.clone())
+            .filter(|(id, _, _)| source.is_none_or(|filter| filter == id))
+            .map(|(_, path, _)| path.clone())
             .collect();
         if paths.len() == 1 && !force_menu {
             self.request_copy(paths, FileAction::Copy);

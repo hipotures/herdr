@@ -1025,9 +1025,10 @@ async fn run_client_loop(
             }
             ClientLoopEvent::EndpointCatalog(reload) => pending_catalog = Some(reload),
             ClientLoopEvent::FileReceipt(receipt) => {
-                if let Some((source, path, copied)) = receipt.acknowledge(&mut write_stream) {
+                if let Some((source, path, stamp, copied)) = receipt.acknowledge(&mut write_stream)
+                {
                     if let Some(shell) = state.shell.as_mut() {
-                        shell.remember_received_file(source, path, copied, now);
+                        shell.remember_received_file(source, path, stamp, copied, now);
                     }
                     received_files::present_file_update(&mut state);
                 }

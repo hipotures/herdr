@@ -649,6 +649,7 @@ fn received_queue_can_be_reached_from_clipboard_without_pasting_into_a_pane() {
     f.state.remember_received_file(
         f.remote.clone(),
         "/cache/received.pdf".into(),
+        None,
         false,
         Instant::now(),
     );
@@ -673,4 +674,98 @@ fn received_queue_can_be_reached_from_clipboard_without_pasting_into_a_pane() {
             .map(|r| r.paths.into_iter().next().unwrap()),
         Some("/cache/received.pdf".into())
     );
+}
+
+impl Fixture {
+    fn receive(&mut self, name: &str, data: &[u8]) -> std::path::PathBuf {
+        let path = self.root.join(name);
+        fs::write(&path, data).unwrap();
+        let stamp = crate::file_transfer::browser::Stamp::new(&path.metadata().unwrap());
+        self.state.remember_received_file(
+            self.remote.clone(),
+            path.clone(),
+            Some(stamp),
+            true,
+            Instant::now(),
+        );
+        path
+    }
+
+    fn complete_files(&mut self, out: ClientShellInput) {
+        let mut actions = VecDeque::from(out.actions);
+        assert!(out.requests.is_empty());
+        for _ in 0..50 {
+            let Some(action) = actions.pop_front() else {
+                return;
+            };
+            let next = self.respond(action);
+            assert!(next.requests.is_empty());
+            actions.extend(next.actions);
+        }
+        panic!("unexpected transfer loop")
+    }
+}
+
+#[test]
+fn paste_all_consumes_confirmed_files_only_and_never_uses_terminal_input() {
+    let mut f = Fixture::new();
+    f.open();
+    f.key(KeyCode::Tab);
+    let source = f.receive("first.md", b"data");
+    f.receive("second.md", &vec![0x42; CHUNK_BYTES + 1]);
+    let out = f.key(KeyCode::F(8));
+    assert_eq!(out.actions.len(), 1);
+    f.receive("later.md", b"later");
+    assert_eq!(f.state.received.count(), 3);
+    f.complete_files(out);
+    assert_eq!(fs::read(f.root.join("out/first.md")).unwrap(), b"data");
+    assert_eq!(
+        fs::read(f.root.join("out/second.md")).unwrap(),
+        vec![0x42; CHUNK_BYTES + 1]
+    );
+    assert!(source.exists());
+    assert_eq!(f.state.received.count(), 1);
+    assert!(!f.root.join("out/later.md").exists());
+    let mut out = ClientShellInput::default();
+    f.state
+        .files_key(KeyCode::Char('v'), KeyModifiers::CONTROL, &mut out);
+    f.complete_files(out);
+    assert_eq!(f.state.received.count(), 0);
+    assert!(f.root.join("out/later.md").exists());
+}
+
+#[test]
+fn paste_all_preserves_collisions_and_leaves_unconfirmed_entries_available() {
+    let mut f = Fixture::new();
+    f.open();
+    f.receive("a.md", b"new");
+    f.receive("b.md", b"new");
+    f.receive("c.md", b"new");
+    fs::write(f.root.join("in/b.md"), b"existing").unwrap();
+    let out = f.key(KeyCode::F(8));
+    f.complete_files(out);
+    assert_eq!(fs::read(f.root.join("in/a.md")).unwrap(), b"new");
+    assert_eq!(fs::read(f.root.join("in/b.md")).unwrap(), b"existing");
+    assert!(!f.root.join("in/c.md").exists());
+    assert_eq!(f.state.received.count(), 2);
+    assert!(!f
+        .state
+        .tick_received(Instant::now() + Duration::from_secs(999)));
+}
+
+#[test]
+fn paste_cancel_and_changed_source_keep_queue_and_no_destination() {
+    let mut f = Fixture::new();
+    f.open();
+    let source = f.receive("a.md", b"original");
+    let late = f.key(KeyCode::F(8)).actions.pop().unwrap();
+    let cancel = f.key(KeyCode::Esc);
+    f.complete_files(cancel);
+    assert!(f.respond(late).actions.is_empty());
+    assert_eq!(f.state.received.count(), 1);
+    fs::write(source, b"replacement").unwrap();
+    let out = f.key(KeyCode::F(8));
+    f.complete_files(out);
+    assert_eq!(f.state.received.count(), 1);
+    assert!(!f.root.join("in/a.md").exists());
 }

@@ -476,6 +476,13 @@ impl ClientShellState {
             }
             return;
         }
+        if key == KeyCode::F(8) || (key == KeyCode::Char('v') && modifiers == KeyModifiers::CONTROL)
+        {
+            if let Err(why) = self.paste_received(out) {
+                self.files.message = why.into();
+            }
+            return;
+        }
         let side = self.files.active;
         let panel = &mut self.files.panels[side];
         let page = self.files.hits.rows[side].height.max(1) as usize;
