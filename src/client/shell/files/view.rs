@@ -340,23 +340,38 @@ impl ClientShellState {
                     &format!(" 📋 Clipboard ({count})"),
                     head,
                 );
-                line(
-                    b,
-                    row(inner, 1),
-                    if count == 0 {
-                        " Empty · F2 folder"
-                    } else {
-                        " Herdr · F2 folder"
-                    },
-                    title,
-                );
+                if rows.width >= 38 && count > 0 {
+                    file_line(
+                        b,
+                        row(inner, 1),
+                        "Name",
+                        if rows.width >= 60 {
+                            "Size  Received           "
+                        } else {
+                            "Received"
+                        },
+                        title,
+                    );
+                } else {
+                    line(
+                        b,
+                        row(inner, 1),
+                        if count == 0 {
+                            " Empty · F2 folder"
+                        } else {
+                            " Herdr · F2 folder"
+                        },
+                        title,
+                    );
+                }
                 let current = f.queue_row(count);
                 let top = (current + 1).saturating_sub(rows.height as usize);
                 hits.rows[i] = rows;
                 hits.top[i] = top;
                 for delta in 0..rows.height {
                     let index = top + usize::from(delta);
-                    let Some((name, bytes, copied)) = self.received.file_row(index) else {
+                    let Some((name, bytes, copied, received_at)) = self.received.file_row(index)
+                    else {
                         break;
                     };
                     let mut style = if copied { base.fg(p.green) } else { base };
@@ -371,7 +386,13 @@ impl ClientShellState {
                             style.add_modifier(Modifier::UNDERLINED)
                         };
                     }
-                    let extra = bytes.map_or_else(|| "—".into(), size);
+                    let extra = if rows.width >= 60 {
+                        format!("{}  {received_at}", bytes.map_or_else(|| "—".into(), size))
+                    } else if rows.width >= 38 {
+                        received_at.to_owned()
+                    } else {
+                        bytes.map_or_else(|| "—".into(), size)
+                    };
                     file_line(b, row(rows, delta), name, &extra, style);
                 }
                 continue;
@@ -441,7 +462,11 @@ impl ClientShellState {
         let text = if !status.is_empty() {
             status
         } else if f.queue_active() {
-            " Del removes from 📋 only   F5 keeps   F6 moves   Tab switch panel".into()
+            let received = self
+                .received
+                .file_row(f.queue_cursor)
+                .map_or("—", |row| row.3);
+            format!(" Received {received}   Del removes from 📋 only   F5 keeps   F6 moves")
         } else if let Ok(item) = f.panels[f.active].choose() {
             format!(" Shift+Enter → Path history   {}", item.selection.path)
         } else {

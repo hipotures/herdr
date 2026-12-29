@@ -11,6 +11,7 @@ use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const ICON: &str = "📋";
+pub(super) const DEFAULT_HISTORY: usize = 50;
 const MENU_ROWS: usize = 8;
 const NAME_WIDTH: u16 = 20;
 
@@ -23,6 +24,8 @@ pub(super) struct PaneOrigin {
 
 struct Entry {
     label: String,
+    received_at: String,
+    pending: bool,
     sequence: u64,
     machine: ClientEndpointId,
     origin: Option<PaneOrigin>,
@@ -45,6 +48,7 @@ pub(super) struct Received {
 #[derive(Debug)]
 pub(super) struct Picker {
     anchor: Rect,
+    pending_only: bool,
     paths: Vec<PathBuf>,
     selected: usize,
     top: usize,
@@ -55,14 +59,19 @@ impl Received {
         self.sources.contains(id)
     }
 
-    pub(super) fn file_row(&self, index: usize) -> Option<(&str, Option<u64>, bool)> {
+    pub(super) fn file_row(&self, index: usize) -> Option<(&str, Option<u64>, bool, &str)> {
         let Entry {
-            label, path, stamp, ..
+            label,
+            path,
+            stamp,
+            received_at,
+            ..
         } = self.entries.get(index)?;
         Some((
             label,
             stamp.as_ref().map(|s| s.size),
             self.expires.contains_key(path),
+            received_at,
         ))
     }
 
@@ -108,8 +117,12 @@ impl Received {
     fn refresh(&mut self) {
         self.next_expiry = self.expires.values().copied().min();
         self.sources.clear();
-        self.sources
-            .extend(self.entries.iter().map(|entry| entry.machine.clone()));
+        self.sources.extend(
+            self.entries
+                .iter()
+                .filter(|e| e.pending)
+                .map(|entry| entry.machine.clone()),
+        );
     }
 
     pub(super) fn count(&self) -> usize {
@@ -129,6 +142,7 @@ impl Received {
         for origin in self
             .entries
             .iter()
+            .filter(|entry| entry.pending)
             .filter_map(|entry| entry.origin.as_ref())
         {
             if &origin.machine == machine && origin.boot == surface.boot_id {
@@ -240,6 +254,27 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn trim_received_history(&mut self) {
+        let queue = &mut self.received;
+        if queue.count() <= DEFAULT_HISTORY {
+            return;
+        }
+        while queue.count() > DEFAULT_HISTORY {
+            let old = queue.entries.pop_front().expect("nonempty history");
+            self.files.queue_removed(0, queue.entries.len());
+            queue.expires.remove(&old.path);
+            // Do not change the meaning of a click in a frozen menu.
+            if matches!(&self.overlay, Some(ClientShellOverlay::ReceivedFiles(menu)) if menu.paths.contains(&old.path))
+            {
+                self.overlay = None;
+                self.hits.received_rows.clear();
+                self.hits.received_batch = Default::default();
+                self.hits.received_delete = Rect::default();
+            }
+        }
+        queue.refresh();
+    }
+
     pub(crate) fn remember_received_file(
         &mut self,
         source: ClientEndpointId,
@@ -263,13 +298,6 @@ impl ClientShellState {
             })
         });
         let queue = &mut self.received;
-        if queue.entries.len() >= crate::file_transfer::receive::MAX_FILES {
-            if let Some(old) = queue.entries.pop_front() {
-                self.files.queue_removed(0, queue.entries.len());
-                queue.expires.remove(&old.path);
-                queue.refresh();
-            }
-        }
         // Preserve the receipt numbers as older versions disappear. A display
         // label never changes the basename, cache path, or transfer identity.
         queue.sequence += 1;
@@ -287,11 +315,25 @@ impl ClientShellState {
         queue.entries.push_back(Entry {
             sequence,
             label,
+            received_at: crate::platform::local_datetime().map_or_else(
+                || "—".into(),
+                |dt| {
+                    format!(
+                        "{} {:02}:{:02}:{:02}",
+                        dt.date(),
+                        dt.hour(),
+                        dt.minute(),
+                        dt.second()
+                    )
+                },
+            ),
+            pending: true,
             machine: source,
             origin,
             path,
             stamp,
         });
+        self.trim_received_history();
         self.show_clipboard_feedback(now, message);
     }
 
@@ -303,14 +345,18 @@ impl ClientShellState {
             return false;
         }
         let expired = |path: &PathBuf| queue.expires.get(path).is_some_and(|t| *t <= now);
-        // Preserve the selected file as earlier timed entries disappear.
-        for index in (0..queue.entries.len()).rev() {
-            if expired(&queue.entries[index].path) {
-                queue.entries.remove(index);
-                self.files.queue_removed(index, queue.entries.len());
+        // The retry window controls notifications, not the Files history.
+        for entry in &mut queue.entries {
+            if expired(&entry.path) {
+                entry.pending = false;
             }
         }
-        if let Some(ClientShellOverlay::ReceivedFiles(menu)) = &mut self.overlay {
+        if let Some(ClientShellOverlay::ReceivedFiles(
+            menu @ Picker {
+                pending_only: true, ..
+            },
+        )) = &mut self.overlay
+        {
             let selected = menu.paths[menu.selected].clone();
             menu.paths.retain(|path| !expired(path));
             if menu.paths.is_empty() {
@@ -362,7 +408,7 @@ impl ClientShellState {
             FileOutcome::Failed => String::new(),
         };
         for path in request.paths {
-            if copied {
+            if copied && queue.entries.iter().any(|entry| entry.path == path) {
                 queue.expires.insert(path, now + RETRY_WINDOW);
             } else {
                 queue.expires.remove(&path);
@@ -401,12 +447,14 @@ impl ClientShellState {
         if self.received.copying.is_some() || self.files.pasting_received() {
             return;
         }
+        let pending_only = source.is_some() || origin.is_some();
         let paths: Vec<_> = self
             .received
             .entries
             .iter()
             .filter(|entry| {
-                source.is_none_or(|filter| filter == &entry.machine)
+                (!pending_only || entry.pending)
+                    && source.is_none_or(|filter| filter == &entry.machine)
                     && origin.is_none_or(|filter| Some(filter) == entry.origin.as_ref())
             })
             .map(|entry| entry.path.clone())
@@ -419,6 +467,7 @@ impl ClientShellState {
             self.hits.received_delete = Rect::default();
             self.overlay = Some(ClientShellOverlay::ReceivedFiles(Picker {
                 anchor,
+                pending_only,
                 paths,
                 selected: 0,
                 top: 0,

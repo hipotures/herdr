@@ -96,7 +96,9 @@ Copying or saving from this menu highlights the chosen files in green for
 60 seconds. Repeating the action resets their timers. For 60 seconds after
 a manual copy to the system clipboard, incoming files wait in the queue and
 leave that clipboard alone. Browsing never starts a timer.
-The timer removes entries from the list only. Right-click the icon and use
+After 60 seconds the pane and machine notifications expire. Files keeps the
+last 50 entries for this desktop session. Received shows when the file arrived
+in desktop local time. Right-click the icon and use
 Delete to forget a file immediately. The queue lasts until the desktop client
 exits. You can also reach it with prefix, F3, then r. The numbered items in
 **Clipboard ▶** still paste paths into terminals.

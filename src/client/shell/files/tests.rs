@@ -921,9 +921,14 @@ fn queue_copy_cancels_only_its_own_timer_and_tracks_selection_on_expiry() {
     let out = f.key(KeyCode::F(5));
     f.complete_files(out);
     assert!(f.state.tick_received(now + Duration::from_secs(61)));
+    assert_eq!(f.state.received.count(), 2);
+    assert_eq!(f.state.files.queue_cursor, 1);
+    assert_eq!(f.state.received.file_row(1).unwrap().0, "b.md");
+    f.key(KeyCode::Up);
+    let out = f.key(KeyCode::F(6));
+    f.complete_files(out);
+    assert_eq!(fs::read(f.root.join("out/a.md")).unwrap(), b"one");
     assert_eq!(f.state.received.count(), 1);
-    assert_eq!(f.state.files.queue_cursor, 0);
-    assert_eq!(f.state.received.file_row(0).unwrap().0, "b.md");
 }
 
 #[test]

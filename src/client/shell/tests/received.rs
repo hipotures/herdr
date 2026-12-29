@@ -200,7 +200,8 @@ fn machine_and_pane_icons_filter_while_global_menu_keeps_all_sources() {
     shell.set_endpoint_status(&remote, ClientEndpointStatus::WaitingForKey);
     draw(&mut shell);
     assert!(shell.hits.received_machines.is_empty());
-    assert_eq!(shell.received.count(), 2);
+    assert_eq!(shell.received.count(), 3);
+    assert!(!shell.received.has_source(&ClientEndpointId::Local));
     assert!(shell
         .hits
         .machines
@@ -416,7 +417,8 @@ fn download_arrow_is_separate_from_copy_and_has_the_same_retry_window() {
         .contains("b (2).md"));
     assert!(!shell.tick_received(now + Duration::from_secs(59)));
     assert!(shell.tick_received(now + Duration::from_secs(60)));
-    assert_eq!(shell.received.count(), 1);
+    assert_eq!(shell.received.count(), 2);
+    assert!(shell.received.file_row(1).unwrap().0.ends_with("b.md"));
 }
 
 #[test]
@@ -521,7 +523,7 @@ fn separate_pane_headers_keep_their_origin_across_focus_changes_and_arrivals() {
     shell.set_pane_surface(frame);
     draw(&mut shell);
     assert!(shell.hits.received_buttons.is_empty());
-    assert_eq!(shell.received.count(), 2);
+    assert_eq!(shell.received.count(), 4);
 }
 
 #[test]
@@ -541,5 +543,35 @@ fn delete_button_in_the_pane_menu_forgets_a_duplicate_immediately() {
     assert_eq!(
         shell.take_received_copy().unwrap().paths[0],
         std::path::Path::new("/cache/two/report.md")
+    );
+}
+
+#[test]
+fn files_history_rotates_and_keeps_copied_entries_after_pane_expiry() {
+    let (mut shell, remote) = desktop();
+    for i in 0..51 {
+        send(&mut shell, &remote, &format!("/cache/{i}.md"), true);
+    }
+    assert_eq!(shell.received.count(), 50);
+    let first = shell.received.file_row(0).unwrap();
+    assert_eq!(first.0, "1.md");
+    let received_at = first.3.to_owned();
+    assert_eq!(shell.received.file_row(49).unwrap().0, "50.md");
+    let now = Instant::now();
+    open_queue(&mut shell);
+    shell.received_key(KeyCode::Char('a'), &mut ClientShellInput::default());
+    assert_eq!(shell.take_received_copy().unwrap().paths.len(), 50);
+    shell.finish_received_copy(FileOutcome::Copied, now);
+    assert!(shell.tick_received(now + Duration::from_secs(60)));
+    assert!(!draw(&mut shell).contains('📋'));
+    assert_eq!(shell.received.count(), 50);
+    assert_eq!(shell.received.file_row(0).unwrap().3, received_at);
+    send(&mut shell, &remote, "/cache/new.md", false);
+    assert!(draw(&mut shell).contains("📋 1"));
+    let button = shell.hits.received_buttons[0].0;
+    click(&mut shell, button);
+    assert_eq!(
+        shell.take_received_copy().unwrap().paths,
+        [std::path::Path::new("/cache/new.md")]
     );
 }

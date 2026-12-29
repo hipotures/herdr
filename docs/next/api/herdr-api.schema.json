@@ -2180,6 +2180,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "source_pane_id": {
+              "description": "Optional public pane ID on this endpoint. Only used for desktop notification routing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "transfer_id": {
               "description": "Unique 32-character lowercase hex identifier for this file.",
               "type": "string"
