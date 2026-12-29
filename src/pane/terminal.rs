@@ -186,7 +186,7 @@ pub(crate) enum TerminalCompressionStep {
 }
 
 pub(crate) struct GhosttyPaneTerminal {
-    pub core: Mutex<GhosttyPaneCore>,
+    pub(super) core: Mutex<GhosttyPaneCore>,
     #[cfg(test)]
     pub(super) scroll_metrics_reads: std::sync::atomic::AtomicUsize,
     #[cfg(all(test, unix))]
@@ -2355,15 +2355,26 @@ impl GhosttyPaneTerminal {
     }
 
     pub fn render(&self, frame: &mut Frame, area: Rect, show_cursor: bool) {
+        if let Some(cursor) = self.render_buffer(frame.buffer_mut(), area, show_cursor) {
+            frame.set_cursor_position((area.x + cursor.x, area.y + cursor.y));
+        }
+    }
+
+    pub(crate) fn render_buffer(
+        &self,
+        buf: &mut ratatui::buffer::Buffer,
+        area: Rect,
+        show_cursor: bool,
+    ) -> Option<TerminalCursorState> {
         let Ok(mut core) = self.core.lock() else {
-            return;
+            return None;
         };
         if core
             .terminal
             .mode_get(crate::ghostty::MODE_SYNCHRONIZED_OUTPUT)
             .unwrap_or(false)
         {
-            return;
+            return None;
         }
         let host_theme = core.host_terminal_theme;
         let initial_default_foreground = core.initial_default_foreground;
@@ -2375,7 +2386,7 @@ impl GhosttyPaneTerminal {
             ..
         } = &mut *core;
         if render_state.update(terminal).is_err() {
-            return;
+            return None;
         }
         let colors = render_state.colors().ok();
         let default_bg = colors
@@ -2391,17 +2402,16 @@ impl GhosttyPaneTerminal {
 
         let mut row_iterator = match crate::ghostty::RowIterator::new() {
             Ok(iterator) => iterator,
-            Err(_) => return,
+            Err(_) => return None,
         };
         let mut row_cells = match crate::ghostty::RowCells::new() {
             Ok(cells) => cells,
-            Err(_) => return,
+            Err(_) => return None,
         };
         {
-            let buf = frame.buffer_mut();
             let mut rows = match render_state.populate_row_iterator(&mut row_iterator) {
                 Ok(rows) => rows,
-                Err(_) => return,
+                Err(_) => return None,
             };
             let mut grapheme_bytes = Vec::new();
             let mut symbol_scratch = String::new();
@@ -2462,15 +2472,11 @@ impl GhosttyPaneTerminal {
         ghostty_clear_render_dirty(render_state, area.height);
 
         let current_cursor = cursor_state_from_render_state(render_state, decscusr_tracker);
-        if show_cursor {
-            if let Some(cursor) =
-                effective_cursor_state(&mut core, current_cursor).filter(|cursor| cursor.visible)
-            {
-                if cursor.x < area.width && cursor.y < area.height {
-                    frame.set_cursor_position((area.x + cursor.x, area.y + cursor.y));
-                }
-            }
+        if !show_cursor {
+            return None;
         }
+        effective_cursor_state(&mut core, current_cursor)
+            .filter(|cursor| cursor.visible && cursor.x < area.width && cursor.y < area.height)
     }
 
     pub fn collect_dirty_patch(

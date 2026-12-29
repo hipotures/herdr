@@ -302,6 +302,8 @@ pub(super) enum ClientShellOverlayKind {
     WorktreeRemove,
     ContextMenu,
     Files,
+    #[cfg(unix)]
+    Commander(crate::layout::PaneId),
     GlobalMenu,
     Settings,
 }
@@ -542,8 +544,6 @@ pub(super) enum ClientContextMenuAction {
     Files,
     #[cfg(unix)]
     Mc,
-    #[cfg(unix)]
-    McOpen(crate::platform::mc::Panel),
     Clipboard,
     ToggleRightClickPassthrough,
     ClosePane,
@@ -551,11 +551,6 @@ pub(super) enum ClientContextMenuAction {
 
 #[derive(Debug)]
 pub(super) enum ClientContextMenuTarget {
-    #[cfg(unix)]
-    Mc {
-        endpoint: ClientEndpointId,
-        cwd: Option<String>,
-    },
     Workspace {
         workspace_id: String,
         is_git: bool,
@@ -929,6 +924,8 @@ pub(crate) struct ClientShellState {
     pub(super) received: super::received::Received,
     pub(super) files: super::files::Files,
     #[cfg(unix)]
+    pub(super) commanders: Vec<super::commander::Instance>,
+    #[cfg(unix)]
     pub(in crate::client) mc_request: Option<crate::client::mc::Launch>,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
@@ -1107,6 +1104,8 @@ impl ClientShellState {
             hits: ShellHitMap::default(),
             received: Default::default(),
             files: Default::default(),
+            #[cfg(unix)]
+            commanders: Vec::new(),
             #[cfg(unix)]
             mc_request: None,
             endpoints: vec![local_endpoint()],
@@ -1287,6 +1286,8 @@ impl ClientShellState {
 
     pub(super) fn reset_endpoint_projection(&mut self) {
         self.reset_file_projection();
+        #[cfg(unix)]
+        self.reset_mc_hits();
         self.hits = ShellHitMap::default();
         self.pane_surface = None;
         self.pending_pane_surface = None;
@@ -1428,6 +1429,8 @@ impl ClientShellState {
         {
             self.hits = ShellHitMap::default();
             self.files.hits = Default::default();
+            #[cfg(unix)]
+            self.reset_mc_hits();
         }
         if boot_changed {
             // A reboot must not turn Enter on a stale preview into focus on a reused ID.
@@ -1638,6 +1641,8 @@ impl ClientShellState {
         }
         self.snapshot = Some(snapshot);
         self.reconcile_file_browser();
+        #[cfg(unix)]
+        self.reconcile_mc();
         self.reconcile_pending_workspace_highlight();
         let pending_surface = self.pending_pane_surface.take();
         if let Some(surface) = pending_surface {

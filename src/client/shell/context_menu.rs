@@ -6,18 +6,6 @@ impl ClientContextMenuOverlay {
 
         let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
-            #[cfg(unix)]
-            ClientContextMenuTarget::Mc { endpoint, .. } => {
-                use crate::platform::mc::Panel;
-                let mut items = vec![
-                    item("📋 Herdr", Action::McOpen(Panel::Clipboard)),
-                    item("Desktop", Action::McOpen(Panel::Desktop)),
-                ];
-                if !endpoint.is_local() {
-                    items.push(item("Server", Action::McOpen(Panel::Server)));
-                }
-                items
-            }
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -83,7 +71,7 @@ impl ClientContextMenuOverlay {
                 ]);
                 #[cfg(unix)]
                 if crate::platform::file_receive_supported() {
-                    items.push(item("MC         ▶", Action::Mc));
+                    items.push(item("MC", Action::Mc));
                 }
                 items.extend([
                     item("Clipboard  ▶", Action::Clipboard),
@@ -220,36 +208,10 @@ impl ClientShellState {
         }
         match menu.target {
             #[cfg(unix)]
-            ClientContextMenuTarget::Mc { endpoint, cwd } => {
-                if let ClientContextMenuAction::McOpen(panel) = action {
-                    if endpoint == self.active_endpoint_id {
-                        self.mc_request = Some(crate::client::mc::Launch {
-                            endpoint,
-                            cwd,
-                            panel,
-                        });
-                    }
-                }
-            }
-            #[cfg(unix)]
-            ClientContextMenuTarget::Pane { ref pane_id, .. }
+            ClientContextMenuTarget::Pane { pane_id, .. }
                 if action == ClientContextMenuAction::Mc =>
             {
-                let cwd = self
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.panes.iter().find(|p| p.pane_id == *pane_id))
-                    .and_then(|p| p.foreground_cwd.as_ref().or(p.cwd.as_ref()))
-                    .filter(|s| crate::file_transfer::browser::safe_path(s))
-                    .cloned();
-                self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
-                    target: ClientContextMenuTarget::Mc {
-                        endpoint: self.active_endpoint_id.clone(),
-                        cwd,
-                    },
-                    highlighted: 0,
-                    ..menu
-                }));
+                self.open_mc(pane_id, outcome);
             }
             ClientContextMenuTarget::Workspace {
                 workspace_id,

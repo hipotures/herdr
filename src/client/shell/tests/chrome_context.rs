@@ -534,7 +534,6 @@ fn midnight_commander_selects_the_clicked_machine_without_writing_to_the_pane() 
     if !crate::platform::file_receive_supported() {
         return;
     }
-    use crate::platform::mc::Panel;
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let mut data = snapshot();
     let id = data.panes[0].pane_id.clone();
@@ -559,20 +558,9 @@ fn midnight_commander_selects_the_clicked_machine_without_writing_to_the_pane() 
         assert_eq!(items[index - 1].action, ClientContextMenuAction::Files);
         let mut out = ClientShellInput::default();
         state.activate_context_menu_item(index, &mut out);
-        let Some(ClientShellOverlay::ContextMenu(m)) = &state.overlay else {
-            panic!("missing MC submenu");
-        };
-        assert_eq!(m.items().len(), if remote { 3 } else { 2 });
-        state.activate_context_menu_item(if remote { 2 } else { 0 }, &mut out);
+        assert!(state.overlay.is_none());
         let launch = state.mc_request.take().unwrap();
-        assert_eq!(
-            launch.panel,
-            if remote {
-                Panel::Server
-            } else {
-                Panel::Clipboard
-            }
-        );
+        assert_eq!(state.commanders.last().unwrap().pane, id);
         assert_eq!(launch.endpoint, endpoint);
         assert_eq!(launch.cwd.as_deref(), Some("/project with spaces"));
         assert!(out.requests.is_empty() && out.actions.is_empty());

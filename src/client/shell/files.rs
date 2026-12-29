@@ -317,7 +317,7 @@ impl ClientShellState {
         })
     }
 
-    fn file_pane(&self) -> Option<&str> {
+    pub(super) fn file_pane(&self) -> Option<&str> {
         let owner = self.files.owner.as_ref()?;
         (self.active_endpoint_id == owner.machine.id
             && self.active_snapshot_generation == Some(owner.machine.generation)
@@ -406,6 +406,11 @@ impl ClientShellState {
             .cloned();
         if target.is_none() {
             self.set_endpoint_error("Machine unavailable");
+            return;
+        }
+        #[cfg(unix)]
+        if !clipboard && self.mc_for(pane_id).is_some() {
+            self.set_endpoint_error("Exit MC with F10 first");
             return;
         }
         if self.files.copying() {

@@ -247,6 +247,20 @@ impl ClientShellState {
                     cursor = None;
                 }
             }
+            #[cfg(unix)]
+            for mc in &self.commanders {
+                if !mc.bounds.is_empty() {
+                    rows.retain(|row| !contains(mc.bounds, (row.x, row.y)));
+                    if self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.focused_pane_id.as_ref())
+                        == Some(&mc.pane)
+                    {
+                        cursor = mc.cursor();
+                    }
+                }
+            }
             Some(ClientComposedSurfacePatch { rows, cursor })
         };
         ClientPaneSurfacePatchOutcome::Applied(composed_patch)

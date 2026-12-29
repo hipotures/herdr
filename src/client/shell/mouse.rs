@@ -684,6 +684,10 @@ impl ClientShellState {
         if self.received_mouse(mouse, outcome) {
             return;
         }
+        #[cfg(unix)]
+        if self.mc_mouse(mouse, outcome) {
+            return;
+        }
         if self.files_owns_mouse(mouse) {
             self.files_mouse(mouse, outcome);
             return;

@@ -2,7 +2,7 @@ use super::*;
 use std::{
     env,
     os::unix::fs::{FileTypeExt, PermissionsExt},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
 };
 
 fn quoted(text: &str) -> String {
@@ -23,45 +23,6 @@ fn program(name: &str) -> Option<PathBuf> {
                 && p.metadata()
                     .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
-}
-
-fn terminal(script: &Path) -> io::Result<Child> {
-    let custom = env::var("HERDR_MC_TERMINAL")
-        .ok()
-        .or_else(|| env::var("TERMINAL").ok());
-    let (name, path) = custom
-        .iter()
-        .map(String::as_str)
-        .chain([
-            "xdg-terminal-exec",
-            "x-terminal-emulator",
-            "xfce4-terminal",
-            "kitty",
-            "ghostty",
-            "konsole",
-            "gnome-terminal",
-            "alacritty",
-            "foot",
-            "wezterm",
-            "xterm",
-        ])
-        .find_map(|name| program(name).map(|p| (name, p)))
-        .ok_or_else(|| io::Error::other("Set HERDR_MC_TERMINAL to a terminal executable"))?;
-    let mut command = Command::new(path);
-    match name.rsplit('/').next().unwrap_or(name) {
-        "xfce4-terminal" => command.args(["--disable-server", "--execute"]),
-        "gnome-terminal" => command.args(["--wait", "--"]),
-        "kitty" | "foot" | "xdg-terminal-exec" => &mut command,
-        "wezterm" => command.args(["start", "--"]),
-        _ => command.arg("-e"),
-    };
-    command
-        .args(["/bin/sh"])
-        .arg(script)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
 }
 
 // Resolve %C using the same alias and configuration as the attached transport.
@@ -131,7 +92,7 @@ exec {ssh} "$@"
     )
 }
 
-fn profile(dir: &Path, server: Option<&str>) -> io::Result<()> {
+fn profile(dir: &Path, home: &str, server: Option<&str>) -> io::Result<()> {
     let config = dir.join(".config/mc");
     fs::create_dir_all(&config)?;
     let data = dir.join(".local/share/mc/extfs.d");
@@ -168,13 +129,17 @@ fn profile(dir: &Path, server: Option<&str>) -> io::Result<()> {
             }
         }
     }
-    let mut hotlist =
-        String::from("ENTRY \"Herdr clipboard\" URL \"/herdr://\"\nENTRY \"Desktop\" URL \"~\"\n");
-    if let Some(path) = server {
-        hotlist.push_str(&format!(
-            "ENTRY \"Herdr server\" URL \"{}\"\n",
-            path.replace('\\', "\\\\").replace('"', "\\\"")
-        ));
+    let mut hotlist = String::new();
+    for (label, path) in super::PLACES
+        .iter()
+        .zip([Some("/herdr://"), Some(home), server])
+    {
+        if let Some(path) = path {
+            hotlist.push_str(&format!(
+                "ENTRY \"{label}\" URL \"{}\"\n",
+                path.replace('\\', "\\\\").replace('"', "\\\"")
+            ));
+        }
     }
     fs::write(config.join("hotlist"), hotlist)?;
     let binary = env::current_exe()?;
@@ -189,22 +154,18 @@ fn profile(dir: &Path, server: Option<&str>) -> io::Result<()> {
 
 impl Window {
     pub(crate) fn open(
-        panel: Panel,
+        rows: u16,
+        cols: u16,
         cwd: Option<String>,
         target: Option<String>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, crate::pty::backend::SpawnedPty)> {
         let mc = program("mc")
             .ok_or_else(|| io::Error::other("Install Midnight Commander on the desktop"))?;
         let home = env::home_dir().ok_or_else(|| io::Error::other("No desktop home directory"))?;
         let home = home
             .to_str()
             .ok_or_else(|| io::Error::other("Unsupported home directory"))?;
-        let local = target.is_none();
-        let server = target.as_deref().map(control_socket).transpose();
-        let socket = match server {
-            Err(e) if panel == Panel::Server => return Err(e),
-            other => other.ok().flatten(),
-        };
+        let socket = target.as_deref().and_then(|host| control_socket(host).ok());
         let path = Path::new("/tmp").join(format!(
             "herdr-mc-{}",
             crate::client::endpoint::ProfileId::generate()
@@ -223,49 +184,32 @@ impl Window {
         } else {
             None
         };
-        let left = match panel {
-            Panel::Clipboard => "/herdr://",
-            Panel::Server => server
-                .as_deref()
-                .ok_or_else(|| io::Error::other("Select a connected SSH machine"))?,
-            Panel::Desktop => {
-                if local {
-                    cwd.as_deref()
-                        .filter(|s| Path::new(s).is_dir())
-                        .unwrap_or(home)
-                } else {
-                    home
-                }
-            }
-        };
-        profile(dir, server.as_deref())?;
+        profile(dir, home, server.as_deref())?;
         let listener = std::os::unix::net::UnixListener::bind(dir.join("queue.sock"))?;
         listener.set_nonblocking(true)?;
-        let script = dir.join("start");
-        fs::write(
-            &script,
-            format!(
-                r#"unset MC_SID
-export MC_PROFILE_ROOT={dir}
-export PATH="$MC_PROFILE_ROOT/bin:$PATH"
-helper="$MC_PROFILE_ROOT/.local/share/mc/extfs.d/herdr+"
-"$helper" open || exit 1
-trap '"$helper" close' EXIT
-trap 'exit 1' HUP TERM
-{mc} {left} {right}
-"#,
-                dir = quoted(&dir.to_string_lossy()),
-                mc = quoted(&mc.to_string_lossy()),
-                left = quoted(left),
-                right = quoted(home)
-            ),
-        )?;
-        let terminal = terminal(&script)?;
-        Ok(Self {
-            root,
-            listener,
-            terminal,
-        })
+        // Start MC directly in a desktop PTY. Never send commands to the
+        // clicked shell, even when the owner is a remote pane.
+        let mut cmd = portable_pty::CommandBuilder::new(mc);
+        cmd.cwd(home);
+        cmd.args(["/herdr://", home]);
+        cmd.env_remove("MC_SID");
+        cmd.env_remove("LINES");
+        cmd.env_remove("COLUMNS");
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("MC_PROFILE_ROOT", dir);
+        let mut path = dir.join("bin").into_os_string();
+        path.push(":");
+        path.push(env::var_os("PATH").unwrap_or_default());
+        cmd.env("PATH", path);
+        let pty = crate::pty::backend::spawn_with_portable_pty(rows, cols, cmd)?;
+        Ok((
+            Self {
+                root,
+                listener,
+                server: server.is_some(),
+            },
+            pty,
+        ))
     }
 }
 

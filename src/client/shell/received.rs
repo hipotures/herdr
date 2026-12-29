@@ -802,14 +802,16 @@ impl ClientShellState {
         &mut self,
         message: crate::client::mc::Message,
         now: Instant,
-    ) {
+    ) -> bool {
         use crate::client::mc::Message;
         use crate::platform::mc::{Action, Entry};
         match message {
-            Message::Error(e) => self.set_endpoint_error(e),
+            Message::Ready(id, session) => self.mc_ready(id, session),
+            Message::Draw(id) => self.mc_draw(id),
+            Message::Finished(id, result) => self.mc_finished(id, result),
             Message::Request(action, reply) => {
                 if reply.is_closed() {
-                    return;
+                    return false;
                 }
                 let result = match action {
                     Action::List => Ok(self
@@ -851,6 +853,7 @@ impl ClientShellState {
                     }
                 };
                 let _ = reply.send(result);
+                true
             }
         }
     }

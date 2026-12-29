@@ -92,6 +92,10 @@ fn push_host_theme_update(
 
 impl ClientShellState {
     pub(crate) fn host_keyboard_report_all_requested(&self) -> bool {
+        #[cfg(unix)]
+        if self.active_mc().is_some() {
+            return true;
+        }
         matches!(
             self.mode,
             ClientShellMode::Prefix | ClientShellMode::Navigate
@@ -238,6 +242,10 @@ impl ClientShellState {
                 },
                 other => other,
             };
+            #[cfg(unix)]
+            if self.mc_special_input(&event, &mut outcome) {
+                continue;
+            }
             if self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }
@@ -616,6 +624,10 @@ impl ClientShellState {
         key: &crate::input::TerminalKey,
         outcome: &mut ClientShellInput,
     ) -> Option<ClientInputTarget> {
+        #[cfg(unix)]
+        if !self.config.keybinds.matches_prefix(key) && self.mc_key(key, outcome) {
+            return None;
+        }
         if self.handle_modal_paste_shortcut_with(key, outcome, crate::platform::read_clipboard_text)
         {
             return None;
@@ -700,6 +712,10 @@ impl ClientShellState {
                 if self.config.keybinds.matches_prefix(key) {
                     self.mode = return_mode;
                     outcome.repaint = true;
+                    #[cfg(unix)]
+                    if self.mc_key(key, outcome) {
+                        return None;
+                    }
                     return self.focused_pane_id().map(ClientInputTarget::Pane);
                 }
                 if key.code == KeyCode::Esc {
@@ -1091,6 +1107,10 @@ impl ClientShellState {
                 .as_ref()
                 .map(ClientShellOverlay::kind)
                 .or_else(|| {
+                    #[cfg(unix)]
+                    if let Some(i) = self.active_mc() {
+                        return Some(ClientShellOverlayKind::Commander(self.commanders[i].id));
+                    }
                     self.browsing_files()
                         .then(|| ClientShellOverlay::Files.kind())
                 }),
@@ -1136,6 +1156,10 @@ impl ClientShellState {
             return Some(crate::protocol::ClientClipboardImageTarget::Popup(
                 terminal_id,
             ));
+        }
+        #[cfg(unix)]
+        if self.active_mc().is_some() {
+            return None;
         }
         if self.popup_pending
             || self.overlay.is_some()

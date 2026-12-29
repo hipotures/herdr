@@ -1,4 +1,4 @@
-//! Per-window MC profile. Its extfs helper talks only to this desktop client.
+//! Per-pane MC profile. Its extfs helper talks only to this desktop client.
 use crate::file_transfer::browser::Stamp;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -12,16 +12,11 @@ use tokio::{
     net::UnixListener,
 };
 
+pub(crate) const PLACES: [&str; 3] = ["Herdr Clipboard", "Herdr Local", "Herdr Server"];
+
 mod desktop;
 mod extfs;
 pub(crate) use extfs::helper;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Panel {
-    Clipboard,
-    Desktop,
-    Server,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Entry {
@@ -39,8 +34,6 @@ pub(crate) enum Action {
 
 #[derive(Serialize, Deserialize)]
 enum Request {
-    Open,
-    Close,
     List,
     Get(String),
     Forget(String),
@@ -65,7 +58,7 @@ impl Drop for Root {
 pub(crate) struct Window {
     root: Root,
     listener: std::os::unix::net::UnixListener,
-    terminal: std::process::Child,
+    pub server: bool,
 }
 
 // Keep the associations last shown by MC. A new receipt with the same
@@ -128,22 +121,13 @@ impl Window {
         F: FnMut(Action) -> Fut,
         Fut: Future<Output = Result<Vec<Entry>, String>>,
     {
-        let Self {
-            root,
-            listener,
-            mut terminal,
-        } = self;
+        let Self { root, listener, .. } = self;
         let listener = UnixListener::from_std(listener)?;
-        // Some emulators exit after handing the window to a running instance.
-        crate::thread_spawn::spawn_named("mc-terminal", move || terminal.wait())?;
         let mut listing = Listing::default();
-        let mut opened = false;
-        let startup = tokio::time::sleep(Duration::from_secs(15));
-        tokio::pin!(startup, closed);
+        tokio::pin!(closed);
         loop {
             let (mut socket, _) = tokio::select! {
                 _=&mut closed=>break,
-                _=&mut startup, if !opened=>return Err(io::Error::other("Desktop terminal did not start MC")),
                 conn=listener.accept()=>conn?,
             };
             let mut data = Vec::new();
@@ -160,13 +144,7 @@ impl Window {
             let Ok(command) = serde_json::from_slice::<Request>(&data) else {
                 continue;
             };
-            let close = matches!(command, Request::Close);
             let result: Result<Reply, String> = match command {
-                Request::Open => {
-                    opened = true;
-                    Ok(Reply::Ok)
-                }
-                Request::Close => Ok(Reply::Ok),
                 Request::List => send(Action::List)
                     .await
                     .map(|items| Reply::List(listing.refresh(items))),
@@ -207,9 +185,6 @@ impl Window {
             };
             let bytes = serde_json::to_vec(&result)?;
             let _ = tokio::time::timeout(Duration::from_secs(5), socket.write_all(&bytes)).await;
-            if close {
-                break;
-            }
         }
         drop(root);
         Ok(())

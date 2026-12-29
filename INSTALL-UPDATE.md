@@ -68,21 +68,31 @@ servers refuse to replace files. These operations leave the system clipboard alo
 Local starts expanded and saved SSH machines start collapsed. The desktop
 client remembers each row you manually expand or collapse across reattaches.
 
-## Open GNU Midnight Commander on the desktop
+## Open GNU Midnight Commander in a pane
 
-Right-click a pane, then choose **MC ▶**. This starts the desktop's installed
-`mc` in a separate terminal. The right panel starts at home.
+Right-click the pane and choose **MC**. The Linux client runs the desktop's
+installed `mc` in a private terminal inside that pane. The left side opens the
+Herdr clipboard and the right side opens your desktop home directory. The
+agent keeps running underneath. You can use other panes, tabs and machines.
+Use F10 to quit MC and return to the original terminal. Finish any transfers
+before detaching the desktop client or closing its pane.
 
-| Left panel | Starting directory |
+Hold Alt to show the Herdr shortcuts on the bottom row. F12 toggles the
+same strip on terminals that do not report separate Alt presses. Choose
+a location for the active side with the mouse, a number or F1–F3.
+
+| Shortcut | Directory |
 | --- | --- |
-| 📋 Herdr | Shared receipt history at `/herdr://` |
-| Desktop | Local pane directory, or desktop home when clicking a remote pane |
-| Server | Directory of the clicked remote pane, only on SSH machines |
+| 1 Clipboard | Shared Herdr history at /herdr:// |
+| 2 Local | Desktop home directory |
+| 3 Server | Clicked SSH pane's directory, when the connection is available |
 
-Use `Ctrl+\` for the hotlist. The server entry uses MC's shell VFS through a
-new channel on Herdr's existing OpenSSH master. If the socket is gone, the
-operation fails without starting another SSH connection. Keep
-`remote.manage_ssh_config` enabled for this option. No SSHFS mount is required.
+The shortcuts use MC's standard directory hotlist and mouse support.
+Use `Ctrl+\` to select an entry manually if the hotlist is clipped or you
+customized your keymap. Server uses MC's shell VFS through a new channel on
+Herdr's existing OpenSSH master. Keep `remote.manage_ssh_config` enabled.
+If the socket is gone, Herdr omits the shortcut or refuses the transfer.
+There is no second login or SSHFS mount.
 
 The private extfs helper exposes individual regular files up to 100 MiB.
 F5 copies in either direction. A copy into 📋 adds a receipt, including
@@ -92,10 +102,8 @@ and on export. Reopen MC to refresh a cached directory listing.
 The ordinary system clipboard stays unchanged.
 
 Herdr creates a temporary profile with attribute preservation off for
-extfs. Settings in this MC window are temporary. To specify a desktop
-terminal, set `HERDR_MC_TERMINAL` to the executable name or absolute path
-before starting the desktop client. Custom terminal programs must accept
-`-e /bin/sh SCRIPT`. The clicked shell and agent receive no keystrokes.
+extfs. MC settings apply only to this instance. Its keyboard and mouse
+input stay on the desktop, separate from the shell running in the pane.
 
 ## Send a file over an existing connection
 

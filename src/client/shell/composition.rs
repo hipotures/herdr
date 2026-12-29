@@ -173,6 +173,8 @@ impl ClientShellState {
             });
         if self.snapshot.is_none() || self.pane_surface.is_none() {
             self.files.hits = Default::default();
+            #[cfg(unix)]
+            self.reset_mc_hits();
             return Some(self.compose_unavailable(cols, rows).into());
         }
         let snapshot = self.snapshot.as_deref()?;
@@ -476,6 +478,30 @@ impl ClientShellState {
             }
             if self.browsing_files() {
                 frame.cursor = None;
+            }
+        }
+        #[cfg(unix)]
+        for mc in &mut self.commanders {
+            let pane = mc
+                .matches(
+                    &self.active_endpoint_id,
+                    self.active_snapshot_generation,
+                    &snapshot.boot_id,
+                )
+                .then(|| self.hits.panes.iter().find(|p| p.pane_id == mc.pane))
+                .flatten();
+            let bounds = pane.map_or(Rect::default(), |p| {
+                p.inner_rect
+                    .intersection(layout.pane_surface)
+                    .intersection(buffer.area)
+            });
+            let focused = snapshot.focused_pane_id.as_ref() == Some(&mc.pane)
+                && self.mode == ClientShellMode::Terminal
+                && self.overlay.is_none();
+            mc.project(bounds, focused);
+            if !bounds.is_empty() {
+                occlusion.cover(bounds);
+                mc.compose(&mut frame, &self.config.palette, focused);
             }
         }
         for (area, origin, count) in buttons {

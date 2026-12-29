@@ -115,12 +115,6 @@ fn import(name: &str, source: &str) -> io::Result<()> {
 
 pub(crate) fn helper(args: &[String]) -> io::Result<()> {
     match args.first().map(String::as_str) {
-        Some("open") => {
-            call(Request::Open)?;
-        }
-        Some("close") => {
-            call(Request::Close)?;
-        }
         Some("list") => {
             if let Reply::List(text) = call(Request::List)? {
                 print!("{text}");
